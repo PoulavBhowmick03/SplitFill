@@ -1,0 +1,91 @@
+# Base Sepolia settlement
+
+Carpool uses EIP-3009 exact payments with the public x402.org testnet facilitator. The facilitator transfers Circle USDC to the operator. The settlement bridge then submits a second transaction that records the read and funds any rebate due to the vault.
+
+The bridge waits for the token transfer to be visible at the RPC's safe head. It checks the sender, recipient, amount, and authorization nonce. Before it broadcasts the vault transaction, it saves the signed transaction in a local SQLite journal. The gateway checks the vault receipt before it releases a completion.
+
+## Inputs
+
+| Setting | Value |
+|---|---|
+| `CARPOOL_CHAIN_ID` | `84532` |
+| `CARPOOL_RPC_URL` | `https://sepolia.base.org`, or a Base Sepolia HTTPS RPC |
+| `CARPOOL_USDC` | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
+| `CARPOOL_OPERATOR_ADDRESS`, `CARPOOL_PAY_TO` | The same funded testnet operator address |
+| `CARPOOL_OPERATOR_KEYSTORE`, `CARPOOL_OPERATOR_PASSWORD_FILE` | Private files for the bridge signer |
+| `CARPOOL_SETTLEMENT_JOURNAL`, `CARPOOL_DATABASE` | Durable local paths for the bridge and gateway |
+| `CARPOOL_VAULT`, `CARPOOL_REGISTRY` | Addresses from the completed deployment |
+| `CARPOOL_MODEL`, `CARPOOL_POOL_ID`, `CARPOOL_CONTENT_HASH`, `CARPOOL_PUBLIC_DOCUMENT_URI` | The gateway model and its bundled public document metadata |
+| `CARPOOL_VAULT_ALLOWANCE` | Bounded initial rebate deposit allowance in atomic units. The default is 20 USDC. |
+| `CARPOOL_PREFIX_COST` | Positive amount in atomic USDC units, shared by the gateway and bridge |
+| `CARPOOL_FACILITATOR_URL` | `http://127.0.0.1:8081` |
+| `CARPOOL_PUBLIC_URL`, `CARPOOL_SALT_SECRET`, `VLLM_URL` | The gateway URL, secret salt key, and upstream inference endpoint |
+
+Use a testnet operator with Base Sepolia ETH. Readers need Base Sepolia USDC. A reader who claims a rebate also needs test ETH. [Base faucet list](https://docs.base.org/get-started/get-funds) · [Circle USDC addresses](https://developers.circle.com/stablecoins/usdc-contract-addresses)
+
+## Deploy and register
+
+Run `just e2e-facilitated` from the repository root to rehearse the flow against disposable Anvil. This runs the same deployment and pool registration scripts with a local test token.
+
+Run the deployment simulation from `contracts/` with the Base Sepolia RPC and operator address.
+
+```sh
+forge script script/Deploy.s.sol:DeployCarpool \
+  --rpc-url "$CARPOOL_RPC_URL" --sender "$CARPOOL_OPERATOR_ADDRESS"
+```
+
+For an authorized testnet deployment, use the funded operator's Foundry keystore account and the explorer key in the environment.
+
+```sh
+forge script script/Deploy.s.sol:DeployCarpool \
+  --rpc-url "$CARPOOL_RPC_URL" --sender "$CARPOOL_OPERATOR_ADDRESS" \
+  --account "$CARPOOL_FOUNDRY_ACCOUNT" --broadcast --verify --verifier etherscan
+```
+
+Read both deployed addresses and receipts from `contracts/broadcast/Deploy.s.sol/84532/run-latest.json` relative to the repository root. Check both contracts on [Base Sepolia Basescan](https://sepolia.basescan.org/). If explorer verification fails after deployment, verify the existing addresses with `forge verify-contract --watch`. [Foundry verification options](https://getfoundry.sh/reference/common/verifier-options)
+
+Set the pool metadata for the bundled fixture in `fixtures/docs/filing.txt`. Compute the content hash from the trimmed UTF-8 document. Compute the pool ID with the [Python SDK](../sdk/python/README.md). Use a public URI for those same bytes.
+
+```sh
+forge script script/RegisterPool.s.sol:RegisterCarpoolPool \
+  --rpc-url "$CARPOOL_RPC_URL" --sender "$CARPOOL_OPERATOR_ADDRESS" \
+  --account "$CARPOOL_FOUNDRY_ACCOUNT" --broadcast
+```
+
+## Run the split settlement path
+
+From the repository root, start the bridge in one terminal and the gateway in another.
+
+```sh
+uv run --project sdk/python --locked python -m serving.facilitated_settlement
+```
+
+```sh
+cargo run --locked -p carpool-gateway
+```
+
+Use the SDK to sign and send one read per funded wallet. If the gateway reports an unknown outcome, keep both journal files and the original signed read. Replay that read after the RPC advances. The bridge reconciles the existing transfer and vault transaction.
+
+A successful receipt supplies `transaction` for the USDC transfer and `vaultTransaction` for the vault record. Check both transactions on the same chain. Check that the second read funds the vault, then submit a claim from the first reader and check the balance change.
+
+The Anvil rehearsal covers a mined transfer whose response is lost, restart reconciliation, and an expired authorization with no transfer.
+
+## Base Sepolia deployment
+
+The registry and vault deployed on chain `84532`. Sourcify reports exact matches for the creation and runtime bytecode. The operator approved up to 1 test USDC for rebate funding.
+
+| Contract | Address | Verified source |
+|---|---|---|
+| PoolRegistry | `0x6e010C246eDba540A66B78A7D5625F148c447Dd4` | [Sourcify](https://repo.sourcify.dev/84532/0x6e010C246eDba540A66B78A7D5625F148c447Dd4) |
+| RebateVault | `0xBD64da85Df5cAC321d954E26670DB216b6754DF8` | [Sourcify](https://repo.sourcify.dev/84532/0xBD64da85Df5cAC321d954E26670DB216b6754DF8) |
+
+The registry opened epoch 1 for the local inference simulator. The registered URI embeds the canonical public fixture bytes. [Register pool](https://sepolia.basescan.org/tx/0xcea694641f1af09c5bb1c021267bf2d73905260b6ac7fc1198e0cbeeda47555f) · [Start epoch](https://sepolia.basescan.org/tx/0x564623460a9fcda20de4d6c304a630d471cc24423d9f65e8e2501e5435ed9d2e)
+
+The live smoke test used the Rust gateway, the Python SDK, and the public x402.org facilitator. The bridge used its journal to recover the first transfer after a restart. The gateway released each receipt after the vault transaction reached the safe head. Replays returned the original receipts.
+
+| Read | Test USDC paid | Transfer | Vault record |
+|---|---:|---|---|
+| 1 | 0.10 | [Receipt](https://sepolia.basescan.org/tx/0xc875c0603cea0e10759e6eab38fedb9418306fde9c11791013327e8b9a676e04) | [Receipt](https://sepolia.basescan.org/tx/0xdc7de4741175063fb5d5ce3716a796cac21fc8106e8f458b5b1b1baa414f303f) |
+| 2 | 0.05 | [Receipt](https://sepolia.basescan.org/tx/0x03ede3e2d4416686d9b1963cbb20d6ba1583424a918645895ce23465ef2d97d3) | [Receipt](https://sepolia.basescan.org/tx/0x0a7c6fd187e2569070bd7e3f6e0ba28b5eff90bc81b3fb5629f28b7243d042c7) |
+
+The first reader claimed 0.05 test USDC. The reader's balance increased by that amount. The vault balance and the reader's claimable rebate both returned to zero. [Claim receipt](https://sepolia.basescan.org/tx/0xd861fe2bfa54636a24865d441f57b0b7d3958881e60e299ab8f2131f2c57cfa7)
