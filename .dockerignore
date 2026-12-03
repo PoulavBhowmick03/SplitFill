@@ -1,0 +1,14 @@
+.git
+**/.env*
+**/.venv
+**/node_modules
+**/__pycache__
+**/.next
+**/.vercel
+**/*.sqlite3*
+target
+bench/artifacts
+contracts/broadcast
+contracts/cache
+contracts/out
+dashboard/out
