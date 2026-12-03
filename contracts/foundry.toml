@@ -1,0 +1,13 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["node_modules"]
+remappings = ["@openzeppelin/=node_modules/@openzeppelin/"]
+solc = "0.8.30"
+optimizer = true
+optimizer_runs = 200
+fs_permissions = [{ access = "read", path = "../fixtures/pricing" }]
+
+[fuzz]
+runs = 256
