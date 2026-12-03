@@ -1,8 +1,8 @@
 use std::{fs, path::Path};
 
-use carpool_gateway::pricing::{entitlement, payment};
 use proptest::prelude::*;
 use serde::Deserialize;
+use splitfill_gateway::pricing::{entitlement, payment};
 
 #[derive(Deserialize)]
 struct Vector {
