@@ -1,0 +1,16 @@
+[project]
+name = "carpool-mock-vllm"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["fastapi", "uvicorn", "msgpack", "pyzmq"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx",
+    "ruff==0.14.10",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
