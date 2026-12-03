@@ -1,0 +1,17 @@
+[
+  {
+    "model": "mock",
+    "document_file": "../docs/filing.txt",
+    "expected": "0xfb16221e0bab076022b563324ebd2c4a1bed15c9508a3e59712a816544f70615"
+  },
+  {
+    "model": "café",
+    "document": "\u2003one\r\ntwo\n",
+    "expected": "0x6cf70495e79fa1b5f80ae31dc4e606f5f44160251aaaa65d105277c8d2a2936c"
+  },
+  {
+    "model": "mock",
+    "document": "\u001cone\u001c",
+    "expected": "0x17ba8533886fef4227aa3226caea362a08b9f9594c327105762d4e66de804593"
+  }
+]

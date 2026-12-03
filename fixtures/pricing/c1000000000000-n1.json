@@ -1,0 +1,17 @@
+{
+  "C": 1000000000000,
+  "joins": [
+    1
+  ],
+  "expected_payments": [
+    1000000000000
+  ],
+  "expected_claimables": [
+    [
+      0
+    ]
+  ],
+  "expected_dust": [
+    0
+  ]
+}

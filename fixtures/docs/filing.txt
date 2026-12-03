@@ -1,0 +1,8 @@
+Northwind Transit publishes this fictional quarterly report for the Carpool test suite.
+The company operates regional passenger rail and maintains service depots across three districts.
+Quarterly fare revenue increased by six percent after the new weekend schedule took effect.
+Operating expenses increased by two percent due to higher electricity prices and maintenance.
+The company completed a fleet inspection in April and scheduled its next inspection for October.
+Management expects to retain the existing fare structure through the end of the calendar year.
+The largest capital expenditure was a new station platform. It entered service in June.
+The report uses synthetic figures and identifies no real passengers, employees, or investors.

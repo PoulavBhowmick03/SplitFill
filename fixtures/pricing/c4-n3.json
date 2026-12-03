@@ -1,0 +1,32 @@
+{
+  "C": 4,
+  "joins": [
+    1,
+    2,
+    3
+  ],
+  "expected_payments": [
+    4,
+    2,
+    2
+  ],
+  "expected_claimables": [
+    [
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      2,
+      0,
+      0
+    ]
+  ],
+  "expected_dust": [
+    0,
+    0,
+    2
+  ]
+}
