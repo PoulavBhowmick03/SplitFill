@@ -1,0 +1,37 @@
+app = "splitfill-market-api"
+primary_region = "sin"
+
+[build]
+  dockerfile = "deploy/fly/Dockerfile"
+
+[env]
+  SPLITFILL_BIND = "127.0.0.1:18101"
+  SPLITFILL_OPERATOR_GATEWAY = "http://127.0.0.1:18101"
+  SPLITFILL_FACILITATOR_URL = "http://127.0.0.1:18102"
+  SPLITFILL_MARKET_CATALOG = "/data/catalog"
+  SPLITFILL_SETTLEMENT_JOURNAL = "/data/settlement.sqlite3"
+  SPLITFILL_SETTLEMENT_MODE = "facilitated"
+  SPLITFILL_CHAIN_ID = "84532"
+  SPLITFILL_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+
+[mounts]
+  source = "splitfill_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "15s"
+    timeout = "4s"
+    grace_period = "15s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "512mb"

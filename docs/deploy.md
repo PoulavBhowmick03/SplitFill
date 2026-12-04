@@ -1,0 +1,56 @@
+# SplitFill deployment and recovery
+
+The [Vercel dashboard](https://splitfill-market.vercel.app) forwards the public market API to the `splitfill-market-api` Fly app. The Fly app has no machine or volume yet. The dashboard shows the recorded demo while the gateway is unavailable.
+
+## Start the Fly backend
+
+Use [deploy/fly/fly.toml](../deploy/fly/fly.toml) from the repository root. Keep one gateway and bridge on the same machine. Both services use SQLite on the mounted volume. Caddy accepts public HTTPS traffic through Fly Proxy and keeps operator endpoints on loopback.
+
+Supply a real vLLM URL that the Fly machine can reach. For cache observation and rent, also supply the private vLLM KV event endpoint. Ishita owns the choice of inference host. Measure reachability and cache events from the Fly machine before enabling rent.
+
+| Setting | Value or source |
+|---|---|
+| `SPLITFILL_PUBLIC_URL` | `https://splitfill-market.vercel.app` |
+| `SPLITFILL_RPC_URL`, `SPLITFILL_REGISTRY`, `SPLITFILL_VAULT`, `SPLITFILL_PAY_TO` | Base Sepolia deployment and operator |
+| `SPLITFILL_OPERATOR_KEYSTORE_BASE64`, `SPLITFILL_OPERATOR_PASSWORD` | Fly secrets for the encrypted testnet signer and its password |
+| `SPLITFILL_SALT_SECRET`, `SPLITFILL_MARKET_ADMIN_TOKEN` | Separate random values with at least 32 bytes each |
+| `VLLM_URL`, `VLLM_KV_EVENTS` | Inference URL and optional private event endpoint |
+| `SPLITFILL_PREFIX_COST` | Exact prefix price in test USDC base units |
+
+Preserve the salt secret across releases. It identifies the cache namespace and is part of the ledger fingerprint. Keep the keystore and the gateway and bridge journals on restricted storage. Treat a queued authorization as sensitive until the operation settles or expires.
+
+When provisioning is authorized, create a volume named `splitfill_data` in the machine region. Deploy one machine with `fly deploy --config deploy/fly/fly.toml --ha=false`. Check the Fly origin, then check `/v1/pools` on Vercel. Publish only public documents with the [operator workflow](market-pilot.md).
+
+## Resume a paid read
+
+For the Python SDK, call `Client.start(signed_read)` to request asynchronous settlement. If the response is lost, retry with the same `SignedRead`. Keep the returned `PendingOperation` as well as the original authorization. Call `Client.resume(signed_read, operation)` to check the result. The gateway returns 202 while confirming and 200 with the answer and original receipt after settlement. A definitive 409 expiry means the transfer did not settle.
+
+For the browser, get a quote, review the amount and recipient, and approve it with a Base Sepolia wallet. The dashboard checks confirmation automatically. If you close the tab, return in the same browser and at the same origin. The dashboard resumes with the saved authorization and shows the answer and receipt when settlement completes.
+
+If MetaMask rejects signing after you add Base Sepolia, select **Reconnect wallet**. Approve the connection and review a new quote.
+
+## Monitor and recover
+
+Use external uptime checks on the dashboard and Fly `/healthz`. Monitor the authenticated loopback `GET /v1/operator/status` endpoint for the pending count and oldest pending age. Alert if the age exceeds the measured settlement window. Review the bridge journal and chain receipts before taking recovery action.
+
+Run `sdk/python/.venv/bin/python -m serving.market_alert --threshold-seconds 600` on the gateway host. Set `SPLITFILL_OPERATOR_GATEWAY` to the loopback origin and use the existing `SPLITFILL_MARKET_ADMIN_TOKEN`. The command reports `ok` with exit code 0, `firing` with exit code 1, and `unavailable` with exit code 2. Schedule the check with your monitoring service for notification delivery.
+
+For a consistent snapshot, stop gateway and bridge writers first. Run `python -m serving.market_snapshot snapshot <catalog-dir> <bridge-db> <new-snapshot-dir>`. Then run `python -m serving.market_snapshot verify <snapshot-dir>`. Back up secret configuration separately.
+
+To rehearse a restore, copy the verified snapshot into a fresh volume or test directory. Restart with the same pool configuration and salt secret. Resume a retained operation and check that the receipt and on-chain transaction count agree. Before any restore from an older production snapshot, compare its operations with the chain and the current bridge journal.
+
+## Release gates
+
+- Deploy and verify the Fly machine, volume, and real inference endpoint.
+- Run a Base Sepolia purchase from a clean browser with an independent wallet.
+- Interrupt a purchase, restart the service, and verify one token transfer and one vault record.
+- Rehearse restore and verify the pending-payment alert against the deployed stack.
+- Review contract, signer, pricing, and recovery controls before accepting real funds.
+
+## Use the local product
+
+Run `just market-local` to start a disposable Anvil market and the dashboard at `http://127.0.0.1:18420`. The command prints the local RPC and a private directory with two funded test wallets. The default inference backend is the simulator. For a running local vLLM engine, pass its URL and model alias to `just market-local`.
+
+For a browser purchase, open the dashboard with a funded disposable account. Select **Connect wallet**, then **Switch to local Anvil** to add or switch networks. Check the test USDC balance before approving a quote. Reopen the page in the same browser to resume a pending read. The dashboard shows the answer and both Anvil transaction hashes.
+
+For an agent purchase, use the second buyer keystore. Load the chain, asset, recipient, and model from the run's `local-market.json` and follow the [buyer command](market-pilot.md#publish-and-buy). After another reader joins, the first reader can select **My rebates**, check the available amount, and approve the claim in its wallet. Use **Check claim status** to confirm the transaction. These wallets and tokens belong to that local run.

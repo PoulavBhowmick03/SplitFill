@@ -1,0 +1,16 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	@origin path /healthz /v1/pools /v1/pools/* /v1/chat/completions /v1/fees
+	handle @origin {
+		header Cache-Control no-store
+		reverse_proxy 127.0.0.1:18101
+	}
+
+	handle {
+		respond 404
+	}
+}
