@@ -1,0 +1,360 @@
+"""Gateway identity lookup.
+
+Two modes behind one interface. `StaticResolver` reads values the caller
+supplies (dev). `EnsResolver` resolves ENSIP-26 (`agent-endpoint`,
+`agent-context`), `addr`, and ENSIP-24/ENSIP-31 (`payment-preference`)
+records through `web3.py` (demo). The payment check itself lives in
+`Client.sign`: it only pays an option whose `payTo` equals
+`PaymentPolicy.recipient`. `policy_for` binds that recipient to the resolved
+identity, so a gateway that answers with a different `payTo` is refused.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import replace
+from typing import Protocol
+
+from ens import ENS
+from eth_account import Account
+from eth_utils import to_checksum_address
+from pydantic import BaseModel, ConfigDict
+from web3 import Web3
+from web3.exceptions import Web3Exception
+
+from .client import Address, PaymentPolicy, SignedRead, _gateway_url
+
+ENS_REGISTRY_ADDRESS = "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e"
+ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
+
+ENS_REGISTRY_ABI = [
+    {
+        "inputs": [{"name": "node", "type": "bytes32"}],
+        "name": "resolver",
+        "outputs": [{"name": "", "type": "address"}],
+        "stateMutability": "view",
+        "type": "function",
+    }
+]
+
+ENS_RESOLVER_ABI = [
+    {
+        "inputs": [{"name": "node", "type": "bytes32"}],
+        "name": "addr",
+        "outputs": [{"name": "", "type": "address"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [
+            {"name": "node", "type": "bytes32"},
+            {"name": "key", "type": "string"},
+        ],
+        "name": "text",
+        "outputs": [{"name": "", "type": "string"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [
+            {"name": "node", "type": "bytes32"},
+            {"name": "key", "type": "string"},
+        ],
+        "name": "data",
+        "outputs": [{"name": "", "type": "bytes"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+]
+
+
+class PaymentPreference(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    chain_id: int
+    asset: Address | None = None
+
+
+class GatewayRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    name: str
+    endpoint: str
+    pay_to: Address
+    context: str | None = None
+    payment_preferences: tuple[PaymentPreference, ...] = ()
+
+
+class IdentityError(LookupError):
+    """The name did not resolve to a usable gateway record."""
+
+
+class Resolver(Protocol):
+    def resolve_gateway(self, name: str) -> GatewayRecord: ...
+
+
+def dns_encode(name: str) -> bytes:
+    """Encode an ENS name in DNS wire format for ENSv2 setters/resolvers."""
+    stripped = name.strip().rstrip(".")
+    if not stripped:
+        return b"\x00"
+    out = bytearray()
+    for label in stripped.split("."):
+        encoded = label.encode("utf-8")
+        if not 1 <= len(encoded) <= 63:
+            raise IdentityError(f"invalid ENS label length in {name!r}")
+        out.append(len(encoded))
+        out.extend(encoded)
+    out.append(0)
+    return bytes(out)
+
+
+def encode_erc7930_eip155(chain_id: int, asset: str | None = None) -> bytes:
+    """Encode an ERC-7930 v1 interoperable address for an eip155 chain/asset."""
+    if chain_id <= 0:
+        raise ValueError("chain_id must be positive")
+    chain_ref = chain_id.to_bytes((chain_id.bit_length() + 7) // 8, "big")
+    if asset is None:
+        addr_bytes = b""
+    else:
+        raw_addr = asset.removeprefix("0x")
+        if len(raw_addr) != 40:
+            raise ValueError("expected 20-byte EVM asset address")
+        addr_bytes = bytes.fromhex(raw_addr)
+    return (
+        b"\x00\x01"
+        + b"\x00\x00"
+        + bytes([len(chain_ref)])
+        + chain_ref
+        + bytes([len(addr_bytes)])
+        + addr_bytes
+    )
+
+
+def decode_payment_preferences(raw: bytes) -> tuple[PaymentPreference, ...]:
+    """Decode ENSIP-31 concatenated ERC-7930 entries; ignore malformed payloads."""
+    if not raw:
+        return ()
+    pos = 0
+    total = len(raw)
+    entries: list[PaymentPreference] = []
+    while pos < total:
+        if pos + 6 > total:
+            return ()
+        version = int.from_bytes(raw[pos : pos + 2], "big")
+        chain_type = int.from_bytes(raw[pos + 2 : pos + 4], "big")
+        chain_ref_len = raw[pos + 4]
+        pos += 5
+        if chain_ref_len == 0 or pos + chain_ref_len + 1 > total:
+            return ()
+        chain_ref = raw[pos : pos + chain_ref_len]
+        if chain_ref[0] == 0:
+            return ()
+        pos += chain_ref_len
+        addr_len = raw[pos]
+        pos += 1
+        if pos + addr_len > total:
+            return ()
+        addr_bytes = raw[pos : pos + addr_len]
+        pos += addr_len
+        if version != 1:
+            return ()
+        if chain_type != 0:
+            # Skip non-eip155 namespaces cleanly when well-framed.
+            continue
+        if addr_len not in (0, 20):
+            return ()
+        chain_id = int.from_bytes(chain_ref, "big")
+        asset = to_checksum_address("0x" + addr_bytes.hex()) if addr_len == 20 else None
+        entries.append(PaymentPreference(chain_id=chain_id, asset=asset))
+    return tuple(entries)
+
+
+class StaticResolver:
+    """Dev mode. Values come from the constructor or SPLITFILL_GATEWAY_* env."""
+
+    def __init__(self, records: dict[str, GatewayRecord] | None = None) -> None:
+        self._records = dict(records or {})
+
+    @classmethod
+    def from_env(cls, name: str = "gateway.local") -> "StaticResolver":
+        try:
+            record = GatewayRecord(
+                name=name,
+                endpoint=os.environ["SPLITFILL_GATEWAY_URL"],
+                pay_to=os.environ["SPLITFILL_PAY_TO"],
+            )
+        except KeyError as error:
+            raise IdentityError(f"missing environment variable {error}") from error
+        return cls({name: record})
+
+    def resolve_gateway(self, name: str) -> GatewayRecord:
+        try:
+            return self._records[name]
+        except KeyError:
+            raise IdentityError(f"no record for {name}") from None
+
+
+class EnsResolver:
+    """Resolve ENSIP-26/31 gateway records on Ethereum Mainnet or Sepolia via web3.py."""
+
+    def __init__(
+        self,
+        w3: Web3,
+        *,
+        registry_address: str = ENS_REGISTRY_ADDRESS,
+    ) -> None:
+        self._w3 = w3
+        self._registry = w3.eth.contract(
+            address=to_checksum_address(registry_address),
+            abi=ENS_REGISTRY_ABI,
+        )
+
+    @classmethod
+    def from_rpc(
+        cls,
+        rpc_url: str,
+        *,
+        registry_address: str = ENS_REGISTRY_ADDRESS,
+    ) -> "EnsResolver":
+        return cls(
+            Web3(Web3.HTTPProvider(rpc_url)),
+            registry_address=registry_address,
+        )
+
+    def resolve_gateway(self, name: str) -> GatewayRecord:
+        if not ENS.is_valid_name(name):
+            raise IdentityError(f"invalid ENS name {name!r}")
+        node = ENS.namehash(name)
+        try:
+            resolver_addr = self._registry.functions.resolver(node).call()
+        except (Web3Exception, ValueError) as error:
+            raise IdentityError(f"ENS registry lookup failed for {name}") from error
+        if not resolver_addr or resolver_addr.lower() == ZERO_ADDRESS:
+            raise IdentityError(f"no resolver configured for {name}")
+
+        resolver = self._w3.eth.contract(
+            address=to_checksum_address(resolver_addr),
+            abi=ENS_RESOLVER_ABI,
+        )
+        try:
+            pay_to = resolver.functions.addr(node).call()
+        except (Web3Exception, ValueError) as error:
+            raise IdentityError(f"address resolution failed for {name}") from error
+        if not pay_to or pay_to.lower() == ZERO_ADDRESS:
+            raise IdentityError(f"no address record for {name}")
+        pay_to = to_checksum_address(pay_to)
+
+        endpoint = ""
+        for key in ("agent-endpoint[http]", "agent-endpoint", "url"):
+            try:
+                value = resolver.functions.text(node, key).call()
+            except (Web3Exception, ValueError):
+                value = ""
+            if isinstance(value, str) and value.strip():
+                endpoint = value.strip()
+                break
+        if not endpoint:
+            raise IdentityError(f"no agent-endpoint or url record for {name}")
+        try:
+            endpoint = str(_gateway_url(endpoint)).rstrip("/")
+        except ValueError as error:
+            raise IdentityError(
+                f"invalid endpoint URL for {name}: {endpoint!r}"
+            ) from error
+
+        context: str | None = None
+        try:
+            raw_ctx = resolver.functions.text(node, "agent-context").call()
+            if isinstance(raw_ctx, str) and raw_ctx.strip():
+                context = raw_ctx.strip()
+        except (Web3Exception, ValueError):
+            context = None
+
+        prefs: tuple[PaymentPreference, ...] = ()
+        try:
+            raw_pref = resolver.functions.data(node, "payment-preference").call()
+            if isinstance(raw_pref, (bytes, bytearray)):
+                prefs = decode_payment_preferences(bytes(raw_pref))
+        except (Web3Exception, ValueError):
+            prefs = ()
+
+        return GatewayRecord(
+            name=name,
+            endpoint=endpoint,
+            pay_to=pay_to,
+            context=context,
+            payment_preferences=prefs,
+        )
+
+
+class NameClaim(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    name: str
+    account: Address
+    proof: str
+
+
+CONSENT_TYPES = {
+    "ENSIP28Consent": [
+        {"name": "node", "type": "bytes32"},
+        {"name": "account", "type": "address"},
+        {"name": "chainId", "type": "uint256"},
+        {"name": "expiresAt", "type": "uint64"},
+    ]
+}
+
+
+def sign_name_claim(
+    name: str,
+    private_key: bytes | str,
+    *,
+    chain_id: int = 1,
+    expires_at: int | None = None,
+    ttl_seconds: int = 300,
+) -> NameClaim:
+    """Sign an ENSIP-28 EIP-712 consent proof binding `name` to the signer."""
+    if not ENS.is_valid_name(name):
+        raise IdentityError(f"invalid ENS name {name!r}")
+    normalized = name.strip().lower()
+    account = to_checksum_address(Account.from_key(private_key).address)
+    expiry = expires_at if expires_at is not None else int(time.time()) + ttl_seconds
+    signature = Account.sign_typed_data(
+        private_key,
+        domain_data={
+            "name": "SplitFill ENS Consent",
+            "version": "1",
+            "chainId": chain_id,
+        },
+        message_types=CONSENT_TYPES,
+        message_data={
+            "node": ENS.namehash(normalized),
+            "account": account,
+            "chainId": chain_id,
+            "expiresAt": expiry,
+        },
+    )
+    proof = json.dumps(
+        {
+            "chainId": chain_id,
+            "expiresAt": expiry,
+            "signature": "0x" + signature.signature.hex(),
+        }
+    )
+    return NameClaim(name=normalized, account=account, proof=proof)
+
+
+def attach_claim(read: SignedRead, claim: NameClaim) -> SignedRead:
+    """Attach an ENSIP-28 name claim to a signed read when the payer matches."""
+    if read.payer.lower() != claim.account.lower():
+        raise IdentityError("name claim account does not match signed payer")
+    return replace(read, name=claim.name, name_proof=claim.proof)
+
+
+def policy_for(
+    record: GatewayRecord, *, chain_id: int, asset: str, max_amount: int
+) -> PaymentPolicy:
+    """Build a policy whose recipient is the resolved address, never the 402's."""
+    return PaymentPolicy(
+        chain_id=chain_id, asset=asset, recipient=record.pay_to, max_amount=max_amount
+    )
