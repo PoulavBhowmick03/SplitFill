@@ -1,0 +1,81 @@
+set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+
+default:
+    @just --list
+
+setup:
+    cd contracts && npm ci --ignore-scripts
+    cd serving/mock-vllm && uv sync --locked
+    cd sdk/python && uv sync --locked
+    cd auditor && uv sync --locked
+    cd ens && pnpm install --frozen-lockfile
+
+build:
+    cargo build --workspace --locked
+
+check: setup build
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo test --workspace --locked
+    cd contracts && forge fmt --check && forge test
+    serving/mock-vllm/.venv/bin/ruff format --check --config 'extend-exclude = ["bench/artifacts"]' agents auditor bench serving sdk/python
+    serving/mock-vllm/.venv/bin/ruff check --config 'extend-exclude = ["bench/artifacts"]' agents auditor bench serving sdk/python
+    cd serving/mock-vllm && uv run --locked pytest
+    cd sdk/python && uv run --locked pytest
+    cd auditor && uv run --locked pytest
+    cd ens && pnpm lint && pnpm test
+    uv run --project sdk/python --locked python bench/local_demo.py --lost-response --sdk
+    uv run --project sdk/python --locked python bench/facilitated_demo.py
+    uv run --project sdk/python --locked python bench/facilitated_demo.py --async-read
+    uv run --project sdk/python --locked python bench/market_demo.py --output bench/artifacts/market-anvil.json
+    uv run --project agents --locked python -m agents.demo --output bench/artifacts/agent-check.json
+    cd dashboard && pnpm install --frozen-lockfile && pnpm lint && pnpm build
+
+demo: setup build
+    uv run --no-project python bench/local_demo.py
+
+demo-agents: setup build
+    uv run --project agents --locked python -m agents.demo --output dashboard/public/demo.json
+
+dashboard:
+    cd dashboard && pnpm install --frozen-lockfile && pnpm dev --hostname 127.0.0.1
+
+e2e-local: setup build
+    uv run --project sdk/python --locked python bench/local_demo.py --lost-response --sdk
+
+mock-up:
+    cd serving/mock-vllm && uv run --locked python -m mock_vllm
+
+gpu-serve profile="smoke":
+    bash serving/vllm-gpu.sh "{{profile}}"
+
+gpu-smoke:
+    uv run --project serving/mock-vllm --locked python bench/vllm_smoke.py --output bench/artifacts/vllm-smoke.json
+
+gpu-ttft url="http://127.0.0.1:8001":
+    uv run --project serving/mock-vllm --locked python bench/ttft.py --url "{{url}}" --output bench/artifacts/vllm-ttft.json
+
+bench-pooled-cost: setup build
+    uv run --project serving/mock-vllm --locked python bench/pooled_cost.py --output bench/artifacts/pooled-cost.json
+
+gpu-accounting url="http://127.0.0.1:8001" events="tcp://127.0.0.1:5557": setup build
+    uv run --project serving/mock-vllm --locked python bench/vllm_accounting.py --url "{{url}}" --events "{{events}}" --output bench/artifacts/vllm-accounting.json
+
+e2e-facilitated: setup build
+    uv run --project sdk/python --locked python bench/facilitated_demo.py
+
+market-smoke: setup build
+    uv run --project sdk/python --locked python bench/market_demo.py --output bench/artifacts/market-anvil.json
+
+market-metal url events: setup build
+    uv run --project sdk/python --locked python bench/market_demo.py --url "{{url}}" --events "{{events}}" --output bench/artifacts/market-metal.json
+
+market-eviction url events: setup build
+    uv run --project sdk/python --locked python bench/market_demo.py --force-eviction --url "{{url}}" --events "{{events}}" --output bench/artifacts/market-metal-eviction.json
+
+gpu-rent-smoke url="http://127.0.0.1:8001" events="tcp://127.0.0.1:5557": setup build
+    uv run --project serving/mock-vllm --locked python bench/rent_demo.py --url "{{url}}" --events "{{events}}" --output bench/artifacts/vllm-rent.json
+
+market-local url="" model="splitfill-a": setup build
+    cd dashboard && pnpm install --frozen-lockfile && pnpm build
+    uv run --project sdk/python --locked python bench/local_market.py --state "bench/artifacts/local-market-$(date +%s)" --model "{{model}}" {{ if url == "" { "" } else { "--url " + quote(url) } }}
