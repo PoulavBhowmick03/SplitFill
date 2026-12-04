@@ -53,7 +53,9 @@ export function Market() {
   const [ensGateway, setEnsGateway] = useState<EnsGateway>();
   const [ensError, setEnsError] = useState("");
   const [ensChecking, setEnsChecking] = useState(false);
-  const [availability, setAvailability] = useState<"unavailable" | "empty">();
+  const [availability, setAvailability] = useState<
+    "loading" | "unavailable" | "empty" | undefined
+  >("loading");
 
   useEffect(() => {
     let active = true;
@@ -61,8 +63,7 @@ export function Market() {
       try {
         const response = await fetch("/v1/pools", { cache: "no-store" });
         if (!response.ok) {
-          if (active && location.hostname.endsWith(".vercel.app"))
-            setAvailability("unavailable");
+          if (active) setAvailability("unavailable");
           return;
         }
         const data: { pools: Pool[] } = await response.json();
@@ -75,8 +76,7 @@ export function Market() {
             : (data.pools[0]?.pool_id ?? ""),
         );
       } catch {
-        if (active && location.hostname.endsWith(".vercel.app"))
-          setAvailability("unavailable");
+        if (active) setAvailability("unavailable");
       }
     }
     void refresh();
@@ -120,9 +120,11 @@ export function Market() {
       >
         <h2 id="market-title">Live testnet market</h2>
         <p role="status">
-          {availability === "empty"
-            ? "There are no published pools yet."
-            : "Live purchases are unavailable. The demo replay is available below."}
+          {availability === "loading"
+            ? "Checking the live market…"
+            : availability === "empty"
+              ? "There are no published pools yet."
+              : "Live purchases are unavailable. The demo replay is available below."}
         </p>
       </section>
     ) : null;

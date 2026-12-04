@@ -110,6 +110,8 @@ section[id] {
   border-radius: 999px;
   padding: 5px 12px;
   font-size: 13px;
+  white-space: nowrap;
+  flex: none;
 }
 .network span {
   display: inline-block;
@@ -426,6 +428,11 @@ dd {
   overflow: auto;
   max-height: 470px;
   margin-top: 15px;
+  background:
+    linear-gradient(to right, var(--surface) 30%, transparent) left / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 30%, transparent) right / 24px 100% no-repeat local,
+    linear-gradient(to right, rgb(27 54 93 / 0.18), transparent) left / 10px 100% no-repeat scroll,
+    linear-gradient(to left, rgb(27 54 93 / 0.18), transparent) right / 10px 100% no-repeat scroll;
 }
 table {
   border-collapse: collapse;
@@ -518,7 +525,36 @@ code {
     max-height: 400px;
   }
   table {
-    min-width: 600px;
+    min-width: 640px;
+  }
+  td:nth-child(4) {
+    min-width: 240px;
+  }
+  .nav {
+    gap: 16px;
+  }
+  .nav nav {
+    gap: 14px;
+  }
+}
+
+@media (max-width: 520px) {
+  /* Two header rows: brand and network pill, then the links. */
+  .nav {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    min-height: 0;
+    padding-block: 10px 6px;
+  }
+  .nav nav {
+    order: 3;
+    width: 100%;
+    gap: 18px;
+    padding-bottom: 4px;
+  }
+  .network {
+    font-size: 12px;
+    padding: 4px 9px;
   }
 }
 
