@@ -43,7 +43,7 @@ type Records = Map<string, Hex>;
 function reader(records: Records, resolver = true): EnsReader {
   return {
     hasResolver: async () => resolver,
-    data: async (_node, key) => records.get(key) ?? "0x",
+    data: async (_name, _node, key) => records.get(key) ?? "0x",
   };
 }
 
@@ -300,4 +300,31 @@ test("verifies the consent signed by the Python SDK (shared fixture)", async () 
     verified: false,
     reason: "bad_signature",
   });
+});
+
+test("provisioner encodes ENSv2 name-based setters, or legacy node-based ones", () => {
+  const spec = {
+    name: NAME,
+    resolver: OWNER.address,
+    account: OTHER.address,
+    accountChainId: PAY_CHAIN,
+    expiresAt: BigInt(NOW + 300),
+    signature: "0x1234" as Hex,
+  };
+  const v2 = buildAgentOwnedAccountCalls(spec)[0].data;
+  const legacy = buildAgentOwnedAccountCalls({ ...spec, style: "legacy" })[0].data;
+  // setData(bytes,string,bytes) is 0xeb4b73bb in the ENSv2 docs.
+  assert.equal(v2.slice(0, 10), "0xeb4b73bb");
+  assert.notEqual(legacy.slice(0, 10), v2.slice(0, 10));
+  assert.ok(v2.includes(dnsEncode(NAME).slice(2)));
+  const gateway = buildGatewayRecordCalls({
+    name: "gateway.splitfill.eth",
+    resolver: OWNER.address,
+    payTo: OWNER.address,
+    endpoint: "https://example.com",
+    paymentChainId: 84532,
+    paymentAsset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  });
+  // setAddress(bytes,uint256,bytes) is 0xb4436dde.
+  assert.equal(gateway[0].data.slice(0, 10), "0xb4436dde");
 });

@@ -1,6 +1,7 @@
 import {
   createPublicClient,
   decodeAbiParameters,
+  encodeFunctionData,
   getAddress,
   hashTypedData,
   http,
@@ -21,6 +22,9 @@ const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
 const REGISTRY_ABI = parseAbi([
   "function resolver(bytes32 node) view returns (address)",
+]);
+const WILDCARD_ABI = parseAbi([
+  "function resolve(bytes name, bytes data) view returns (bytes)",
 ]);
 const RESOLVER_ABI = parseAbi([
   "function addr(bytes32 node) view returns (address)",
@@ -68,7 +72,7 @@ export type NameClaim = {
 export type EnsReader = {
   hasResolver(node: Hex): Promise<boolean>;
   /** ENSIP-24 data record. "0x" when absent or unsupported. */
-  data(node: Hex, key: string): Promise<Hex>;
+  data(name: string, node: Hex, key: string): Promise<Hex>;
 };
 
 export type ConsentCheck = {
@@ -171,7 +175,7 @@ export function createRpcEnsReader(
     async hasResolver(node) {
       return (await resolverOf(node)).toLowerCase() !== ZERO_ADDRESS;
     },
-    async data(node, key) {
+    async data(name, node, key) {
       const resolver = await resolverOf(node);
       if (resolver.toLowerCase() === ZERO_ADDRESS) {
         return "0x";
@@ -184,7 +188,25 @@ export function createRpcEnsReader(
           args: [node, key],
         });
       } catch {
-        // The resolver may not implement ENSIP-24.
+        // An ENSv2 PermissionedResolver has no standalone getters and
+        // answers the same profile call through ENSIP-10 `resolve`.
+      }
+      try {
+        const calldata = encodeFunctionData({
+          abi: RESOLVER_ABI,
+          functionName: "data",
+          args: [node, key],
+        });
+        const answer = await client.readContract({
+          address: resolver,
+          abi: WILDCARD_ABI,
+          functionName: "resolve",
+          args: [dnsEncode(name), calldata],
+        });
+        const [value] = decodeAbiParameters([{ type: "bytes" }], answer);
+        return value;
+      } catch {
+        // Neither path is implemented: treat the record as absent.
         return "0x";
       }
     },
@@ -272,12 +294,13 @@ export async function verifyClaim(
   }
 
   const chain = claim.accountChainId;
-  const listing = await options.reader.data(node, `accounts[${chain}]`);
+  const listing = await options.reader.data(name, node, `accounts[${chain}]`);
   if (!listedAccounts(listing).some((listed) => listed === account)) {
     return { verified: false, reason: "not_owned" };
   }
 
   const record = await options.reader.data(
+    name,
     node,
     `accounts[${chain}][${account.toLowerCase()}]`,
   );

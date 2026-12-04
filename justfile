@@ -79,3 +79,7 @@ gpu-rent-smoke url="http://127.0.0.1:8001" events="tcp://127.0.0.1:5557": setup 
 market-local url="" model="splitfill-a": setup build
     cd dashboard && pnpm install --frozen-lockfile && pnpm build
     uv run --project sdk/python --locked python bench/local_market.py --state "bench/artifacts/local-market-$(date +%s)" --model "{{model}}" {{ if url == "" { "" } else { "--url " + quote(url) } }}
+
+# Manual: writes one ENSIP-24 record on Sepolia. Needs SPLITFILL_SMOKE_KEY, SPLITFILL_SMOKE_NAME, SPLITFILL_ENS_RPC_URL.
+ens-smoke:
+    cd ens && pnpm smoke

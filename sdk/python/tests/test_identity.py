@@ -50,8 +50,10 @@ class StubProvider(BaseProvider):
         addr: str = RECIPIENT,
         texts: dict[str, str] | None = None,
         data: dict[str, bytes] | None = None,
+        permissioned: bool = False,
     ) -> None:
         super().__init__()
+        self.permissioned = permissioned
         self.resolver = resolver
         self.addr = addr
         self.texts = texts or {}
@@ -71,6 +73,33 @@ class StubProvider(BaseProvider):
 
         def sel(sig: str) -> bytes:
             return keccak(text=sig)[:4]
+
+        if self.permissioned and to == self.resolver.lower():
+            # ENSv2 PermissionedResolver: no standalone getters, only ENSIP-10.
+            if selector == sel("resolve(bytes,bytes)"):
+                from eth_abi import decode
+
+                dns, inner = decode(["bytes", "bytes"], payload[4:])
+                assert dns == dns_encode(NAME)
+                kind = inner[:4]
+                if kind == sel("addr(bytes32)"):
+                    value = encode(["address"], [self.addr])
+                elif kind == sel("text(bytes32,string)"):
+                    _, key = decode(["bytes32", "string"], inner[4:])
+                    value = encode(["string"], [self.texts.get(key, "")])
+                elif kind == sel("data(bytes32,string)"):
+                    _, key = decode(["bytes32", "string"], inner[4:])
+                    value = encode(["bytes"], [self.data.get(key, b"")])
+                else:
+                    raise AssertionError(f"unexpected profile {kind.hex()}")
+                result = encode(["bytes"], [value])
+                return {"jsonrpc": "2.0", "id": 1, "result": "0x" + result.hex()}
+            if selector != sel("resolver(bytes32)"):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "error": {"code": 3, "message": "execution reverted"},
+                }
 
         if to == ENS_REGISTRY_ADDRESS.lower() and selector == sel("resolver(bytes32)"):
             result = encode(["address"], [self.resolver])
@@ -315,3 +344,16 @@ def test_shared_consent_fixture_recovers_to_its_account() -> None:
         )
         == fixture["account"]
     )
+
+
+def test_ens_resolver_reads_a_permissioned_resolver_through_ensip_10() -> None:
+    pref = encode_erc7930_eip155(84532, ASSET)
+    provider = StubProvider(
+        permissioned=True,
+        texts={"agent-endpoint[http]": "https://gateway.example.com/"},
+        data={"payment-preference": pref},
+    )
+    resolved = EnsResolver(Web3(provider)).resolve_gateway(NAME)
+    assert resolved.endpoint == "https://gateway.example.com"
+    assert resolved.pay_to.lower() == RECIPIENT.lower()
+    assert resolved.payment_preferences[0].chain_id == 84532

@@ -42,3 +42,11 @@ A name resolving to the account is not consent, and does not verify. Failed chec
 The listed account signs once with `splitfill.identity.sign_consent(name, key, ens_chain_id=..., account_chain_id=..., expires_at=...)`. The name owner writes the two records with `ens/src/provision.ts agent`, which prints calldata for `setData`. It overwrites `accounts[<chainId>]`, so a name with several accounts on one chain needs a combined listing.
 
 `fixtures/ens/consent.json` holds a consent signed by the SDK. The TypeScript verifier accepts it and the SDK tests recover its signer, so the two stay in step. The spec's own type hash and Sepolia and mainnet domain separators are checked in `ens/test/verify.test.ts`.
+
+## 4. Resolver kinds
+
+Per the ENSv2 docs, a PermissionedResolver has no standalone getters. It answers profile calls through ENSIP-10 `resolve(bytes name, bytes data)`, and its setters take a DNS-encoded name (`setData(bytes,string,bytes)` is `0xeb4b73bb`, `setAddress(bytes,uint256,bytes)` is `0xb4436dde`). A legacy resolver takes a node.
+
+- Reads (`sdk/python` `EnsResolver`, `ens/` verifier): call the direct getter, and fall back to `resolve` if it reverts.
+- Writes (`ens/src/provision.ts`): `permissioned` by default. Set `SPLITFILL_RESOLVER_STYLE=legacy` for a legacy resolver.
+- Both read paths are tested against stubs only. `just ens-smoke` writes and reads back one record on a real Sepolia name. It needs `SPLITFILL_SMOKE_KEY`, `SPLITFILL_SMOKE_NAME` and `SPLITFILL_ENS_RPC_URL`, sends a transaction, and refuses any chain except Sepolia.

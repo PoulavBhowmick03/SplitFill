@@ -9,11 +9,53 @@ import {
 } from "viem";
 import { dnsEncode, encodeErc7930Address } from "./verify.ts";
 
-const SETTER_ABI = parseAbi([
+// Legacy resolvers take a node. An ENSv2 PermissionedResolver takes the
+// DNS-encoded name instead, and sets addresses by coin type.
+const LEGACY_ABI = parseAbi([
   "function setAddr(bytes32 node, address a)",
   "function setText(bytes32 node, string key, string value)",
   "function setData(bytes32 node, string key, bytes value)",
 ]);
+const PERMISSIONED_ABI = parseAbi([
+  "function setAddress(bytes name, uint256 coinType, bytes value)",
+  "function setText(bytes name, string key, string value)",
+  "function setData(bytes name, string key, bytes value)",
+]);
+
+export type ResolverStyle = "permissioned" | "legacy";
+
+type Setters = {
+  addr(node: Hex, dnsName: Hex, address: Address): Hex;
+  text(node: Hex, dnsName: Hex, key: string, value: string): Hex;
+  data(node: Hex, dnsName: Hex, key: string, value: Hex): Hex;
+};
+
+const ETH_COIN_TYPE = 60n;
+
+export function settersFor(style: ResolverStyle): Setters {
+  if (style === "legacy") {
+    return {
+      addr: (node, _dns, a) =>
+        encodeFunctionData({ abi: LEGACY_ABI, functionName: "setAddr", args: [node, a] }),
+      text: (node, _dns, key, value) =>
+        encodeFunctionData({ abi: LEGACY_ABI, functionName: "setText", args: [node, key, value] }),
+      data: (node, _dns, key, value) =>
+        encodeFunctionData({ abi: LEGACY_ABI, functionName: "setData", args: [node, key, value] }),
+    };
+  }
+  return {
+    addr: (_node, dns, a) =>
+      encodeFunctionData({
+        abi: PERMISSIONED_ABI,
+        functionName: "setAddress",
+        args: [dns, ETH_COIN_TYPE, a],
+      }),
+    text: (_node, dns, key, value) =>
+      encodeFunctionData({ abi: PERMISSIONED_ABI, functionName: "setText", args: [dns, key, value] }),
+    data: (_node, dns, key, value) =>
+      encodeFunctionData({ abi: PERMISSIONED_ABI, functionName: "setData", args: [dns, key, value] }),
+  };
+}
 
 export type GatewayRecordSpec = {
   name: string;
@@ -23,6 +65,7 @@ export type GatewayRecordSpec = {
   context?: string;
   paymentChainId: number;
   paymentAsset: Address;
+  style?: ResolverStyle;
 };
 
 export type AgentAccountSpec = {
@@ -34,6 +77,7 @@ export type AgentAccountSpec = {
   /** The account's own signed ENSIP-28 consent for this name. */
   expiresAt: bigint;
   signature: Hex;
+  style?: ResolverStyle;
 };
 
 export type CallSpec = {
@@ -43,62 +87,51 @@ export type CallSpec = {
   data: Hex;
 };
 
+function call(
+  resolver: Address,
+  dnsName: Hex,
+  label: string,
+  data: Hex,
+): CallSpec {
+  return { to: resolver, label, dnsName, data };
+}
+
 export function buildGatewayRecordCalls(spec: GatewayRecordSpec): CallSpec[] {
   const normalized = spec.name.trim().toLowerCase();
   const node = namehash(normalized);
-  const dnsName = dnsEncode(normalized);
+  const dns = dnsEncode(normalized);
   const resolver = getAddress(spec.resolver);
-  const payTo = getAddress(spec.payTo);
-  const paymentAsset = getAddress(spec.paymentAsset);
+  const set = settersFor(spec.style ?? "permissioned");
 
   const calls: CallSpec[] = [
-    {
-      to: resolver,
-      label: `setAddr(${normalized})`,
-      dnsName,
-      data: encodeFunctionData({
-        abi: SETTER_ABI,
-        functionName: "setAddr",
-        args: [node, payTo],
-      }),
-    },
-    {
-      to: resolver,
-      label: `setText(${normalized}, agent-endpoint[http])`,
-      dnsName,
-      data: encodeFunctionData({
-        abi: SETTER_ABI,
-        functionName: "setText",
-        args: [node, "agent-endpoint[http]", spec.endpoint],
-      }),
-    },
-    {
-      to: resolver,
-      label: `setData(${normalized}, payment-preference)`,
-      dnsName,
-      data: encodeFunctionData({
-        abi: SETTER_ABI,
-        functionName: "setData",
-        args: [
-          node,
-          "payment-preference",
-          encodeErc7930Address(spec.paymentChainId, paymentAsset),
-        ],
-      }),
-    },
+    call(resolver, dns, `setAddress(${normalized})`, set.addr(node, dns, getAddress(spec.payTo))),
+    call(
+      resolver,
+      dns,
+      `setText(${normalized}, agent-endpoint[http])`,
+      set.text(node, dns, "agent-endpoint[http]", spec.endpoint),
+    ),
+    call(
+      resolver,
+      dns,
+      `setData(${normalized}, payment-preference)`,
+      set.data(
+        node,
+        dns,
+        "payment-preference",
+        encodeErc7930Address(spec.paymentChainId, getAddress(spec.paymentAsset)),
+      ),
+    ),
   ];
-
   if (spec.context) {
-    calls.push({
-      to: resolver,
-      label: `setText(${normalized}, agent-context)`,
-      dnsName,
-      data: encodeFunctionData({
-        abi: SETTER_ABI,
-        functionName: "setText",
-        args: [node, "agent-context", spec.context],
-      }),
-    });
+    calls.push(
+      call(
+        resolver,
+        dns,
+        `setText(${normalized}, agent-context)`,
+        set.text(node, dns, "agent-context", spec.context),
+      ),
+    );
   }
   return calls;
 }
@@ -106,34 +139,37 @@ export function buildGatewayRecordCalls(spec: GatewayRecordSpec): CallSpec[] {
 /**
  * Lists one owned account under the name and stores its consent proof, as
  * ENSIP-28 describes. `accounts[<chainId>]` is overwritten, so a name with
- * several accounts needs one combined listing.
+ * several accounts on one chain needs one combined listing.
  */
 export function buildAgentOwnedAccountCalls(spec: AgentAccountSpec): CallSpec[] {
   const normalized = spec.name.trim().toLowerCase();
   const node = namehash(normalized);
-  const dnsName = dnsEncode(normalized);
+  const dns = dnsEncode(normalized);
   const resolver = getAddress(spec.resolver);
   const account = getAddress(spec.account);
+  const set = settersFor(spec.style ?? "permissioned");
   const listingKey = `accounts[${spec.accountChainId}]`;
   const proofKey = `${listingKey}[${account.toLowerCase()}]`;
-  const setData = (key: string, value: Hex): CallSpec => ({
-    to: resolver,
-    label: `setData(${normalized}, ${key})`,
-    dnsName,
-    data: encodeFunctionData({
-      abi: SETTER_ABI,
-      functionName: "setData",
-      args: [node, key, value],
-    }),
-  });
 
   return [
-    setData(listingKey, encodeAbiParameters([{ type: "address" }], [account])),
-    setData(
-      proofKey,
-      encodeAbiParameters(
-        [{ type: "uint256" }, { type: "bytes" }],
-        [spec.expiresAt, spec.signature],
+    call(
+      resolver,
+      dns,
+      `setData(${normalized}, ${listingKey})`,
+      set.data(node, dns, listingKey, encodeAbiParameters([{ type: "address" }], [account])),
+    ),
+    call(
+      resolver,
+      dns,
+      `setData(${normalized}, ${proofKey})`,
+      set.data(
+        node,
+        dns,
+        proofKey,
+        encodeAbiParameters(
+          [{ type: "uint256" }, { type: "bytes" }],
+          [spec.expiresAt, spec.signature],
+        ),
       ),
     ),
   ];
@@ -141,6 +177,8 @@ export function buildAgentOwnedAccountCalls(spec: AgentAccountSpec): CallSpec[] 
 
 function main(): void {
   const mode = process.argv[2];
+  const style: ResolverStyle =
+    process.env.SPLITFILL_RESOLVER_STYLE === "legacy" ? "legacy" : "permissioned";
   if (mode === "gateway") {
     const [, , , name, resolver, payTo, endpoint, chainId, asset, context] =
       process.argv;
@@ -158,6 +196,7 @@ function main(): void {
       paymentChainId: Number(chainId),
       paymentAsset: asset as Address,
       context,
+      style,
     });
     console.log(JSON.stringify(calls, null, 2));
     return;
@@ -178,6 +217,7 @@ function main(): void {
       accountChainId: Number(chainId),
       expiresAt: BigInt(expiresAt),
       signature: signature as Hex,
+      style,
     });
     console.log(JSON.stringify(calls, null, 2));
     return;
