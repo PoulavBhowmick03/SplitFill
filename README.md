@@ -56,7 +56,7 @@ flowchart LR
   A -->|claim| C
   G --> D[Dashboard]
   U[Auditor] -->|TTFT probes| G
-  E[ENS via Durin on Base] -.pool names.- C
+  E[ENS names on Sepolia] -.gateway and agent identity.- G
 ```
 
 ## Planned repo layout
@@ -206,7 +206,7 @@ See the [market pilot runbook](docs/market-pilot.md) for the gateway, buyer, and
 ## Ecosystem integrations
 
 - **Base:** contracts and x402 USDC settlement on Base Sepolia; optional small Base mainnet run.
-- **ENS:** pools named `<pool>.splitfill.eth` through a Durin L2 registry on Base, with text records `splitfill.model`, `splitfill.contentHash`, `url`, `splitfill.price`, `splitfill.readers` (bucketed).
+- **ENS (ENSv2, Sepolia):** the SDK finds the gateway by name and pays only if the 402 `payTo` equals the address the name resolves to. The gateway shows a payer's name as verified only when the name lists the payer's account and the account's [ENSIP-28](https://docs.ens.domains/ensip/28) consent is onchain and valid. Reader agents are subnames of one parent name. Records follow ENSIP-24, 26 and 31. Status: the resolver, verifier and provisioner are built and tested against stubs and shared fixtures. No name is registered or live yet, so none of this has been run against Sepolia. See [docs/ens-identity.md](docs/ens-identity.md) and the ENS lane in [PLAN.md](PLAN.md).
 - **Hedera (optional):** a second x402 `exact` route on `hedera:testnet` using `@x402/hedera`.
 - **ERC-8004 (optional):** register the gateway in the Identity Registry.
 
