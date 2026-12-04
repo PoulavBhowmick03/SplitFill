@@ -1,0 +1,308 @@
+{
+  "network": "Anvil",
+  "inference": "mock-vLLM",
+  "pool": "0x298e7e8e0974139a1fe0f48059e0ef1578f66fb90ebda20343787c93dbb60751",
+  "target": 30,
+  "receipts": [
+    {
+      "arrival": 1,
+      "cohort": "batch",
+      "question": "Summarize what the report says about fare revenue.",
+      "index": 1,
+      "paid": 100000,
+      "transaction": "0x4651ecb64dc16f093deb035eb57d42e9f35648fa3c0713670b95383b943313ad",
+      "cachedTokens": 0,
+      "founderNet": 100000
+    },
+    {
+      "arrival": 6,
+      "cohort": "urgent",
+      "question": "Summarize what the report says about the fleet inspection.",
+      "index": 2,
+      "paid": 50000,
+      "transaction": "0xaf2a5b04ac779ac241c0e02097cf6871351c76bf4a45e0608a6335f84746b5cb",
+      "cachedTokens": 96,
+      "founderNet": 50000
+    },
+    {
+      "arrival": 12,
+      "cohort": "urgent",
+      "question": "Identify any figures or dates the report gives for the weekend schedule.",
+      "index": 3,
+      "paid": 33334,
+      "transaction": "0x52edb4145e361afa381080ee762fe0f6029167c5b691c3255aa291080c70e5b7",
+      "cachedTokens": 96,
+      "founderNet": 33334
+    },
+    {
+      "arrival": 18,
+      "cohort": "urgent",
+      "question": "Identify any figures or dates the report gives for the existing fare structure.",
+      "index": 4,
+      "paid": 25000,
+      "transaction": "0x5af85f12a568341cc2039ad3d8520011bfbb40843d64ca9cc80ae387b4d98161",
+      "cachedTokens": 96,
+      "founderNet": 25000
+    },
+    {
+      "arrival": 24,
+      "cohort": "urgent",
+      "question": "Explain what the report says about changes to electricity prices.",
+      "index": 5,
+      "paid": 20000,
+      "transaction": "0x25bcf31053a6a9628f38e191c64440326884e6f7d63e29494e4d3826b1edd853",
+      "cachedTokens": 96,
+      "founderNet": 20000
+    },
+    {
+      "arrival": 30,
+      "cohort": "urgent",
+      "question": "Explain what the report says about changes to the service depots.",
+      "index": 6,
+      "paid": 16667,
+      "transaction": "0x75dc6f29a05eb92da6b86846ce7f4cc906a45a039cd1d587783c3eab631c3f26",
+      "cachedTokens": 96,
+      "founderNet": 16667
+    },
+    {
+      "arrival": 2,
+      "cohort": "batch",
+      "question": "Summarize what the report says about the weekend schedule.",
+      "index": 7,
+      "paid": 14286,
+      "transaction": "0x6b18ae0e08f09d71650bd1ef75ba67fb2675b7c44052c8110ef2bf3b2258b800",
+      "cachedTokens": 96,
+      "founderNet": 14286
+    },
+    {
+      "arrival": 3,
+      "cohort": "batch",
+      "question": "Summarize what the report says about operating expenses.",
+      "index": 8,
+      "paid": 12500,
+      "transaction": "0xfbf66eb1522a1be3d41e1ffd6507308b3d32f2b8390af01769667e43256ddd35",
+      "cachedTokens": 96,
+      "founderNet": 12500
+    },
+    {
+      "arrival": 4,
+      "cohort": "batch",
+      "question": "Summarize what the report says about electricity prices.",
+      "index": 9,
+      "paid": 11112,
+      "transaction": "0x0199db68b4e7f921a39c5d9f2278b20fc5c4032a4b1083434aebea272de30507",
+      "cachedTokens": 96,
+      "founderNet": 11112
+    },
+    {
+      "arrival": 5,
+      "cohort": "batch",
+      "question": "Summarize what the report says about maintenance costs.",
+      "index": 10,
+      "paid": 10000,
+      "transaction": "0xf415f593f700a79f08343e9fad70689d89bed66943d22770654b9f9a53eb5555",
+      "cachedTokens": 96,
+      "founderNet": 10000
+    },
+    {
+      "arrival": 7,
+      "cohort": "batch",
+      "question": "Summarize what the report says about the next inspection.",
+      "index": 11,
+      "paid": 9091,
+      "transaction": "0x779018b8184cfb2e3b6b779748d1e8cb31e0be6268ba63e4a35213a5ee69718b",
+      "cachedTokens": 96,
+      "founderNet": 9091
+    },
+    {
+      "arrival": 8,
+      "cohort": "batch",
+      "question": "Summarize what the report says about the existing fare structure.",
+      "index": 12,
+      "paid": 8334,
+      "transaction": "0x3604c455ee0a5db3a2b7651f78ccda95aa2c3ef49faab508d5075c5320eb8f3c",
+      "cachedTokens": 96,
+      "founderNet": 8334
+    },
+    {
+      "arrival": 9,
+      "cohort": "batch",
+      "question": "Summarize what the report says about the station platform.",
+      "index": 13,
+      "paid": 7693,
+      "transaction": "0x8f76674fd421223ba11d38b9faa7d4d859dc316fc00e0a6f03c0e50a7f590914",
+      "cachedTokens": 96,
+      "founderNet": 7693
+    },
+    {
+      "arrival": 10,
+      "cohort": "batch",
+      "question": "Summarize what the report says about the service depots.",
+      "index": 14,
+      "paid": 7143,
+      "transaction": "0x762a3bccd45f136585fc8c1f6377686610249534556659ab4e4d3549a96e3e5c",
+      "cachedTokens": 96,
+      "founderNet": 7143
+    },
+    {
+      "arrival": 11,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for fare revenue.",
+      "index": 15,
+      "paid": 6667,
+      "transaction": "0x888b3869d079d09e6913f2bdc7037874d91d9c10b487367c8b1d55b428a51bde",
+      "cachedTokens": 96,
+      "founderNet": 6667
+    },
+    {
+      "arrival": 13,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for operating expenses.",
+      "index": 16,
+      "paid": 6250,
+      "transaction": "0x60b7ae5f650aa19d09cc25074fec90eb51245fa5dad9471feb791689e7e47830",
+      "cachedTokens": 96,
+      "founderNet": 6250
+    },
+    {
+      "arrival": 14,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for electricity prices.",
+      "index": 17,
+      "paid": 5883,
+      "transaction": "0xd45dba105a31944407aedb3f095fa879e704469fb1cec3098d2b74f2f18c8dd6",
+      "cachedTokens": 96,
+      "founderNet": 5883
+    },
+    {
+      "arrival": 15,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for maintenance costs.",
+      "index": 18,
+      "paid": 5556,
+      "transaction": "0x85f9de9a90ff1b70b646dfe024f0a69b813e7d93ec93528ff58674b641e41a80",
+      "cachedTokens": 96,
+      "founderNet": 5556
+    },
+    {
+      "arrival": 16,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for the fleet inspection.",
+      "index": 19,
+      "paid": 5264,
+      "transaction": "0x2931ec9ea1c1073ae6d1c4f8e0d66dd0ca067caaca5790b56007a284e6ac9092",
+      "cachedTokens": 96,
+      "founderNet": 5264
+    },
+    {
+      "arrival": 17,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for the next inspection.",
+      "index": 20,
+      "paid": 5000,
+      "transaction": "0x90e918df1a0ac45008afd410ed6faa3e1b87ddc01be68faa46c507bd4779c216",
+      "cachedTokens": 96,
+      "founderNet": 5000
+    },
+    {
+      "arrival": 19,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for the station platform.",
+      "index": 21,
+      "paid": 4762,
+      "transaction": "0xd39049e57760073205b4efd0bbb0fcb4361c1bd014bc3e603b73fdee5a48efcc",
+      "cachedTokens": 96,
+      "founderNet": 4762
+    },
+    {
+      "arrival": 20,
+      "cohort": "batch",
+      "question": "Identify any figures or dates the report gives for the service depots.",
+      "index": 22,
+      "paid": 4546,
+      "transaction": "0x43c7e3a85a634e4cc1719778c6f057fdf0fb5958ca551522943fdf1f05e70e60",
+      "cachedTokens": 96,
+      "founderNet": 4546
+    },
+    {
+      "arrival": 21,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to fare revenue.",
+      "index": 23,
+      "paid": 4348,
+      "transaction": "0xc2c27a07816142e6f990794ed59934137d38800e3d9029593f25540ece143563",
+      "cachedTokens": 96,
+      "founderNet": 4348
+    },
+    {
+      "arrival": 22,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to the weekend schedule.",
+      "index": 24,
+      "paid": 4167,
+      "transaction": "0xea307de1f05a3c9c56d69c9655c5b4100122b224310844aa6b580d9c23ed71dd",
+      "cachedTokens": 96,
+      "founderNet": 4167
+    },
+    {
+      "arrival": 23,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to operating expenses.",
+      "index": 25,
+      "paid": 4000,
+      "transaction": "0xcdff4ae4d47cb27b557a850763659bdc6cd5c34d63bf97f4bebbbfd9a0f6bbbb",
+      "cachedTokens": 96,
+      "founderNet": 4000
+    },
+    {
+      "arrival": 25,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to maintenance costs.",
+      "index": 26,
+      "paid": 3847,
+      "transaction": "0x116afe65f27bcb00e90f950e14ba3cb84e7b921e34c09ca9ba2d26c52eda45d4",
+      "cachedTokens": 96,
+      "founderNet": 3847
+    },
+    {
+      "arrival": 26,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to the fleet inspection.",
+      "index": 27,
+      "paid": 3704,
+      "transaction": "0x5c89e38ebbf7ece2ec34dbce6b8ad6779226d3e1594615de9e6bf828d70f6e7d",
+      "cachedTokens": 96,
+      "founderNet": 3704
+    },
+    {
+      "arrival": 27,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to the next inspection.",
+      "index": 28,
+      "paid": 3572,
+      "transaction": "0x352c3c24174ddd57505f20d89d4e031965c96aeff9679ac896f987dbaa844fcd",
+      "cachedTokens": 96,
+      "founderNet": 3572
+    },
+    {
+      "arrival": 28,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to the existing fare structure.",
+      "index": 29,
+      "paid": 3449,
+      "transaction": "0x7467fe38a2f2b295438c2dc4b9f353e7aa80e42b8d6eabc70b96ebcd3c703026",
+      "cachedTokens": 96,
+      "founderNet": 3449
+    },
+    {
+      "arrival": 29,
+      "cohort": "batch",
+      "question": "Explain what the report says about changes to the station platform.",
+      "index": 30,
+      "paid": 3334,
+      "transaction": "0xe76a8ac739aaf0c55301201c019e816ceb39a3684be9e30de6accc712017d5bd",
+      "cachedTokens": 96,
+      "founderNet": 3334
+    }
+  ]
+}

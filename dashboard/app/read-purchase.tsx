@@ -1,0 +1,752 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { namehash } from "viem";
+import { Rebates, rememberRebate } from "./rebates";
+import {
+  address,
+  chainId,
+  getWallet,
+  hash,
+  money,
+  tokenBalance,
+  useWallet,
+  walletAccount,
+  walletErrorCode,
+  WalletOnboarding,
+  type Network,
+} from "./wallet";
+
+const PATH = "/v1/chat/completions";
+const STORAGE = "splitfill.pending-read.v1";
+const CHAIN = "eip155:84532";
+const USDC = "0x036cbd53842c5426634e7929541ec2318f3dcf7e";
+const localChain = "eip155:31337";
+const pollInterval = 4000;
+const maxRetryDelay = 30000;
+const baseNetwork: Network = {
+  network: CHAIN,
+  asset: USDC,
+  name: "USDC",
+  chainId: 84532,
+  label: "Base Sepolia",
+};
+
+type Pool = { pool_id: string; model: string; epoch: number };
+type Requirement = {
+  network: string;
+  scheme: string;
+  asset: string;
+  amount: string;
+  payTo: string;
+  extra: {
+    name: string;
+    version: string;
+    assetTransferMethod: string;
+    splitfill: {
+      poolId: string;
+      epoch: number;
+      noncePrefix: string;
+      vault?: string;
+      quoteExpiresAt: number;
+    };
+  };
+};
+type WireQuote = {
+  x402Version: number;
+  resource: { url: string };
+  accepts: Requirement[];
+};
+type RequestBody = {
+  model: string;
+  messages: { role: "user"; content: string }[];
+};
+type Purchase = {
+  body: RequestBody;
+  pool: string;
+  epoch: number;
+  payer: string;
+  amount: string;
+  proof: string;
+  name?: string;
+  nameProof?: string;
+  statusUrl?: string;
+  network?: string;
+  vault?: string;
+};
+type Result = {
+  answer: string;
+  transaction: string;
+  vault?: string;
+  amount: string;
+  verifiedName?: string;
+};
+type Offer = {
+  terms: Requirement;
+  resource: WireQuote["resource"];
+  body: RequestBody;
+};
+
+const fields = (entries: [string, string][]) =>
+  entries.map(([name, type]) => ({ name, type }));
+function receipt(response: Response): unknown {
+  const header = response.headers.get("PAYMENT-RESPONSE");
+  if (!header)
+    throw new Error("The response did not include a payment receipt.");
+  return JSON.parse(atob(header));
+}
+
+function checkLocation(purchase: Purchase, path: string): boolean {
+  const prefix = `/v1/pools/${purchase.pool}/operations/${purchase.epoch}/`;
+  return (
+    path.startsWith(prefix) && /^[a-f0-9]{64}$/.test(path.slice(prefix.length))
+  );
+}
+
+function savedPurchase(key: string): Purchase | undefined {
+  const saved = localStorage.getItem(key);
+  return saved ? JSON.parse(saved) : undefined;
+}
+
+export function ReadPurchase({
+  pool,
+  verifiedPayTo,
+}: {
+  pool: Pool;
+  verifiedPayTo?: string;
+}) {
+  const [question, setQuestion] = useState("");
+  const [ensName, setEnsName] = useState("");
+  const [network, selectNetwork] = useState<Network>(baseNetwork);
+  const walletState = useWallet(network);
+  const refreshWallet = walletState.refresh;
+  const [networkReady, setNetworkReady] = useState(false);
+  const [offer, setOffer] = useState<Offer>();
+  const [purchase, setPurchase] = useState<Purchase>();
+  const [result, setResult] = useState<Result>();
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [reconnectWallet, setReconnectWallet] = useState(false);
+
+  const storageKey =
+    network.chainId === 31337 ? `${STORAGE}.${network.asset}` : STORAGE;
+
+  useEffect(() => {
+    if (
+      location.hostname === "127.0.0.1" ||
+      location.hostname === "localhost"
+    ) {
+      fetch("/local-market.json", { cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((config) => {
+          if (
+            config?.network === localChain &&
+            config.dashboard === location.origin &&
+            address.test(config.asset) &&
+            address.test(config.recipient)
+          ) {
+            selectNetwork({
+              network: localChain,
+              asset: config.asset.toLowerCase(),
+              name: "SplitFill Test USDC",
+              chainId: 31337,
+              label: "local Anvil",
+              recipient: config.recipient.toLowerCase(),
+              rpc: config.rpc,
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => setNetworkReady(true));
+    } else {
+      setNetworkReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!networkReady) return;
+    try {
+      setPurchase(savedPurchase(storageKey));
+    } catch {
+      setStatus("Saved payment state could not be loaded.");
+    }
+  }, [networkReady, storageKey]);
+
+  function remember(next: Purchase) {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+    setPurchase(next);
+  }
+
+  async function quote() {
+    if (!question.trim() || purchase) return;
+    setOffer(undefined);
+    setStatus("");
+    setBusy(true);
+    try {
+      const body: RequestBody = {
+        model: pool.model,
+        messages: [{ role: "user", content: question.trim() }],
+      };
+      const response = await fetch(PATH, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-SplitFill-Pool": pool.pool_id,
+        },
+        body: JSON.stringify(body),
+      });
+      const challenge = response.headers.get("PAYMENT-REQUIRED");
+      if (response.status !== 402 || !challenge)
+        throw new Error("This pool cannot quote a read right now.");
+      const wire: WireQuote = JSON.parse(atob(challenge));
+      const terms = wire.accepts.find(
+        (item) => item.scheme === "exact" && item.network === network.network,
+      );
+      if (
+        wire.x402Version !== 2 ||
+        wire.resource.url !== location.origin + PATH ||
+        !terms ||
+        terms.asset.toLowerCase() !== network.asset ||
+        !address.test(terms.payTo) ||
+        (network.recipient &&
+          terms.payTo.toLowerCase() !== network.recipient) ||
+        (verifiedPayTo &&
+          terms.payTo.toLowerCase() !== verifiedPayTo.toLowerCase()) ||
+        !/^[1-9][0-9]{0,76}$/.test(terms.amount) ||
+        terms.extra.name !== network.name ||
+        terms.extra.version !== "2" ||
+        terms.extra.assetTransferMethod !== "eip3009" ||
+        terms.extra.splitfill.poolId !== pool.pool_id ||
+        terms.extra.splitfill.epoch !== pool.epoch ||
+        !/^0x[0-9a-f]{32}$/.test(terms.extra.splitfill.noncePrefix)
+      )
+        throw new Error("The gateway returned an unsupported payment quote.");
+      setOffer({ terms, body, resource: wire.resource });
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : "Could not get a quote.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const reconcile = useCallback(
+    async (current: Purchase, signal: AbortSignal) => {
+      if (current.statusUrl && !checkLocation(current, current.statusUrl)) {
+        throw new Error("The saved operation link could not be verified.");
+      }
+      const payment: Record<string, string> = {
+        "PAYMENT-SIGNATURE": current.proof,
+      };
+      if (current.name) {
+        payment["X-SplitFill-Name"] = current.name;
+        if (current.nameProof) {
+          payment["X-SplitFill-Name-Proof"] = current.nameProof;
+        }
+      }
+      const response = current.statusUrl
+        ? await fetch(current.statusUrl, {
+            headers: payment,
+            cache: "no-store",
+            redirect: "error",
+            signal,
+          })
+        : await fetch(PATH, {
+            method: "POST",
+            headers: {
+              ...payment,
+              "X-SplitFill-Pool": current.pool,
+              "Content-Type": "application/json",
+              Prefer: "respond-async",
+            },
+            body: JSON.stringify(current.body),
+            redirect: "error",
+            signal,
+          });
+      const isCurrent = () =>
+        !signal.aborted && savedPurchase(storageKey)?.proof === current.proof;
+
+      if (response.status === 202) {
+        const { status_url } = await response.json();
+        if (typeof status_url !== "string" || !checkLocation(current, status_url))
+          throw new Error(
+            "The operation link could not be verified. Your original authorization is saved.",
+          );
+        if (!isCurrent()) return;
+        if (current.statusUrl !== status_url) {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({ ...current, statusUrl: status_url }),
+          );
+        }
+        setStatus(
+          "Payment is confirming. This page checks automatically. You can return later.",
+        );
+        const seconds = Number(response.headers.get("Retry-After"));
+        return Number.isFinite(seconds) && seconds > 0
+          ? Math.min(60000, Math.max(pollInterval, seconds * 1000))
+          : pollInterval;
+      }
+
+      if (response.status === 409) {
+        const data = await response.json();
+        if (data.error === "authorization expired without a settled transfer") {
+          if (!isCurrent()) return;
+          localStorage.removeItem(storageKey);
+          setPurchase(undefined);
+          setOffer(undefined);
+          setStatus(
+            "The quote expired and no payment settled. You can request a fresh quote.",
+          );
+          return;
+        }
+      }
+
+      if (!response.ok)
+        throw new Error(
+          "Payment status is unavailable. Check again using your saved authorization.",
+        );
+
+      const confirmation = receipt(response) as {
+        success?: boolean;
+        transaction?: string;
+        vaultTransaction?: string;
+        amount?: string;
+        network?: string;
+        payer?: string;
+      };
+      if (
+        confirmation.success !== true ||
+        confirmation.network !== (current.network ?? CHAIN) ||
+        confirmation.payer?.toLowerCase() !== current.payer.toLowerCase() ||
+        confirmation.amount !== current.amount ||
+        !confirmation.transaction ||
+        !hash.test(confirmation.transaction) ||
+        (confirmation.vaultTransaction &&
+          !hash.test(confirmation.vaultTransaction))
+      )
+        throw new Error(
+          "The receipt could not be verified. Your original authorization is saved.",
+        );
+      const output: {
+        choices?: { message?: { content?: string } }[];
+        splitfill?: { verified_name?: string };
+      } = await response.json();
+      if (!isCurrent()) return;
+      setResult({
+        answer: output.choices?.[0]?.message?.content ?? "",
+        transaction: confirmation.transaction,
+        vault: confirmation.vaultTransaction,
+        amount: current.amount,
+        verifiedName: output.splitfill?.verified_name,
+      });
+      if (current.vault && address.test(current.vault)) {
+        try {
+          rememberRebate(storageKey, {
+            pool: current.pool,
+            epoch: current.epoch,
+            payer: current.payer,
+            paid: current.amount,
+            vault: current.vault,
+          });
+        } catch {
+          setStatus(
+            "Payment confirmed. The rebate record could not be saved on this device.",
+          );
+          return;
+        }
+      }
+      void refreshWallet();
+      setStatus("Payment confirmed.");
+      setOffer(undefined);
+    },
+    [refreshWallet, storageKey],
+  );
+
+  useEffect(() => {
+    if (!purchase || result || !networkReady) return;
+    let stopped = false;
+    let nextCheck: number | undefined;
+    let request: AbortController | undefined;
+    let retryDelay = pollInterval;
+
+    async function poll(proof: string) {
+      const controller = new AbortController();
+      request = controller;
+      const deadline = window.setTimeout(() => controller.abort(), 15000);
+      const check = async () => {
+        const current = savedPurchase(storageKey);
+        if (current?.proof !== proof) {
+          if (!stopped) {
+            setPurchase(current);
+            setStatus("");
+          }
+          return;
+        }
+        return reconcile(current, controller.signal);
+      };
+      let delay: number | undefined;
+      try {
+        delay = navigator.locks
+          ? await navigator.locks.request(
+              storageKey,
+              { signal: controller.signal },
+              check,
+            )
+          : await check();
+        retryDelay = pollInterval;
+      } catch {
+        if (stopped) return;
+        setStatus(
+          "Could not check payment status. This page will retry using your saved authorization.",
+        );
+        delay = retryDelay;
+        retryDelay = Math.min(maxRetryDelay, retryDelay * 2);
+      } finally {
+        window.clearTimeout(deadline);
+      }
+      if (!stopped && delay !== undefined) {
+        nextCheck = window.setTimeout(() => void poll(proof), delay);
+      }
+    }
+
+    setStatus("Checking your saved payment…");
+    void poll(purchase.proof);
+    return () => {
+      stopped = true;
+      window.clearTimeout(nextCheck);
+      request?.abort();
+    };
+  }, [networkReady, purchase, reconcile, result, storageKey]);
+
+  async function authorize() {
+    if (!offer || purchase) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      if (localStorage.getItem(storageKey))
+        throw new Error(
+          "A saved purchase already exists. Reload the page to resume it.",
+        );
+      const wallet = getWallet();
+      if (!wallet)
+        throw new Error("Open this page in a browser with an Ethereum wallet.");
+      const account = await walletAccount(wallet, network);
+      if (
+        (await tokenBalance(wallet, network, account)) <
+        BigInt(offer.terms.amount)
+      )
+        throw new Error(
+          "This wallet has insufficient test USDC for the quote.",
+        );
+
+      const { terms, resource, body } = offer;
+      const { quoteExpiresAt, noncePrefix, epoch, vault } = terms.extra.splitfill;
+      const now = Math.floor(Date.now() / 1000);
+      if (
+        !Number.isSafeInteger(quoteExpiresAt) ||
+        quoteExpiresAt <= now ||
+        quoteExpiresAt > now + 65
+      )
+        throw new Error(
+          "This quote expired. Request a new one before signing.",
+        );
+      const random = Array.from(
+        crypto.getRandomValues(new Uint8Array(16)),
+        (value) => value.toString(16).padStart(2, "0"),
+      ).join("");
+      const authorization = {
+        from: account,
+        to: terms.payTo,
+        value: terms.amount,
+        validAfter: String(now - 5),
+        validBefore: String(quoteExpiresAt),
+        nonce: noncePrefix + random,
+      };
+      const typed = {
+        domain: {
+          name: network.name,
+          version: "2",
+          chainId: network.chainId,
+          verifyingContract: terms.asset,
+        },
+        primaryType: "TransferWithAuthorization",
+        types: {
+          EIP712Domain: fields([
+            ["name", "string"],
+            ["version", "string"],
+            ["chainId", "uint256"],
+            ["verifyingContract", "address"],
+          ]),
+          TransferWithAuthorization: fields([
+            ["from", "address"],
+            ["to", "address"],
+            ["value", "uint256"],
+            ["validAfter", "uint256"],
+            ["validBefore", "uint256"],
+            ["nonce", "bytes32"],
+          ]),
+        },
+        message: authorization,
+      };
+      const signature = await wallet.request({
+        method: "eth_signTypedData_v4",
+        params: [account, JSON.stringify(typed)],
+      });
+      if (
+        typeof signature !== "string" ||
+        !/^0x[0-9a-fA-F]{130}$/.test(signature)
+      )
+        throw new Error("The wallet did not return a supported signature.");
+
+      let claimedName: string | undefined;
+      let nameProof: string | undefined;
+      const trimmedName = ensName.trim().toLowerCase();
+      if (trimmedName) {
+        if (!trimmedName.includes(".")) {
+          throw new Error("Enter a full ENS name such as reader.splitfill.eth.");
+        }
+        const consentTyped = {
+          domain: {
+            name: "SplitFill ENS Consent",
+            version: "1",
+            chainId: network.chainId,
+          },
+          primaryType: "ENSIP28Consent",
+          types: {
+            EIP712Domain: fields([
+              ["name", "string"],
+              ["version", "string"],
+              ["chainId", "uint256"],
+            ]),
+            ENSIP28Consent: fields([
+              ["node", "bytes32"],
+              ["account", "address"],
+              ["chainId", "uint256"],
+              ["expiresAt", "uint64"],
+            ]),
+          },
+          message: {
+            node: namehash(trimmedName),
+            account,
+            chainId: String(network.chainId),
+            expiresAt: String(quoteExpiresAt),
+          },
+        };
+        const consentSig = await wallet.request({
+          method: "eth_signTypedData_v4",
+          params: [account, JSON.stringify(consentTyped)],
+        });
+        if (
+          typeof consentSig !== "string" ||
+          !/^0x[0-9a-fA-F]{130}$/.test(consentSig)
+        )
+          throw new Error("The wallet did not return a valid ENS consent signature.");
+        claimedName = trimmedName;
+        nameProof = JSON.stringify({
+          chainId: network.chainId,
+          expiresAt: quoteExpiresAt,
+          signature: consentSig,
+        });
+      }
+
+      setReconnectWallet(false);
+      const proof = btoa(
+        JSON.stringify({
+          x402Version: 2,
+          resource,
+          accepted: terms,
+          payload: { authorization, signature },
+        }),
+      );
+      const next: Purchase = {
+        pool: pool.pool_id,
+        epoch,
+        body,
+        payer: account,
+        amount: terms.amount,
+        network: network.network,
+        vault,
+        proof,
+        name: claimedName,
+        nameProof,
+      };
+      if (!navigator.locks)
+        throw new Error("This browser cannot safely save payment state.");
+      await navigator.locks.request(storageKey, () => {
+        if (localStorage.getItem(storageKey)) {
+          throw new Error(
+            "Another tab already saved a purchase. Reload to resume it.",
+          );
+        }
+        remember(next);
+      });
+    } catch (error) {
+      if (walletErrorCode(error) === 4100) {
+        setReconnectWallet(true);
+        setStatus(
+          "Reconnect your wallet on this network, then review a new quote.",
+        );
+      } else {
+        setStatus(
+          error instanceof Error ? error.message : "Wallet authorization failed.",
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function clearCompleted() {
+    if (purchase && savedPurchase(storageKey)?.proof === purchase.proof) {
+      localStorage.removeItem(storageKey);
+    }
+    setResult(undefined);
+    setPurchase(undefined);
+    setStatus("");
+  }
+
+  return (
+    <div className="purchase" aria-labelledby="purchase-title">
+      <h3 id="purchase-title">Buy a read</h3>
+      <p>
+        Use a funded wallet on {network.label}. This browser saves your pending
+        purchase and resumes checking when you return.
+      </p>
+      {network.rpc && (
+        <p>
+          Local RPC <code>{network.rpc}</code> · Chain ID {network.chainId}
+        </p>
+      )}
+      <WalletOnboarding
+        network={network}
+        wallet={walletState}
+        needed={offer?.terms.amount}
+        onReconnect={
+          reconnectWallet
+            ? () => {
+                setReconnectWallet(false);
+                if (offer) {
+                  setOffer(undefined);
+                  setStatus("Wallet reconnected. Review a new quote.");
+                }
+              }
+            : undefined
+        }
+      />
+      {networkReady && !purchase && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void quote();
+          }}
+        >
+          <label htmlFor="paid-ens-name">ENS name (optional)</label>
+          <input
+            id="paid-ens-name"
+            type="text"
+            placeholder="reader.splitfill.eth"
+            value={ensName}
+            maxLength={253}
+            disabled={busy}
+            onChange={(event) => setEnsName(event.target.value)}
+          />
+          <label htmlFor="paid-question">Question about this document</label>
+          <textarea
+            id="paid-question"
+            value={question}
+            maxLength={2000}
+            required
+            disabled={busy}
+            onChange={(event) => {
+              setQuestion(event.target.value);
+              setOffer(undefined);
+            }}
+          />
+          <button className="proof-link" disabled={busy} type="submit">
+            Review price
+          </button>
+        </form>
+      )}
+      {offer &&
+        offer.terms.extra.splitfill.poolId === pool.pool_id &&
+        !purchase && (
+          <div className="purchase-review">
+            <strong>{money(offer.terms.amount)} test USDC</strong>
+            <span>
+              Recipient <code>{offer.terms.payTo}</code>
+            </span>
+            <button
+              className="proof-link"
+              disabled={
+                busy ||
+                walletState.state.chain !== chainId(network) ||
+                walletState.state.balance === undefined ||
+                walletState.state.balance < BigInt(offer.terms.amount)
+              }
+              type="button"
+              onClick={() => void authorize()}
+            >
+              Authorize payment
+            </button>
+          </div>
+        )}
+      {status && <p role="status">{status}</p>}
+      {result && (
+        <div className="purchase-result">
+          <h4>Answer</h4>
+          <p>{result.answer || "The provider returned an empty answer."}</p>
+          <p>Paid {money(result.amount)} test USDC</p>
+          {result.verifiedName && (
+            <p>
+              Verified ENS identity{" "}
+              <span className="ens-badge">{result.verifiedName}</span>
+            </p>
+          )}
+          {(purchase?.network ?? CHAIN) === localChain ? (
+            <>
+              <p>
+                Payment transaction <code>{result.transaction}</code>
+              </p>
+              {result.vault && (
+                <p>
+                  Vault record <code>{result.vault}</code>
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <a
+                href={`https://sepolia.basescan.org/tx/${result.transaction}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Payment receipt
+              </a>
+              {result.vault && (
+                <a
+                  href={`https://sepolia.basescan.org/tx/${result.vault}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Vault record
+                </a>
+              )}
+            </>
+          )}
+          <button className="proof-link" type="button" onClick={clearCompleted}>
+            Close result
+          </button>
+        </div>
+      )}
+      <Rebates
+        storageKey={storageKey}
+        network={network}
+        wallet={walletState.state}
+        refreshBalance={walletState.refresh}
+        onUnauthorized={() => setReconnectWallet(true)}
+      />
+    </div>
+  );
+}

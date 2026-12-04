@@ -1,0 +1,292 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  address,
+  addressWord,
+  getWallet,
+  hash,
+  money,
+  readUint,
+  walletAccount,
+  walletErrorCode,
+  type Network,
+  type WalletState,
+} from "./wallet";
+
+export type RebateRead = {
+  pool: string;
+  epoch: number;
+  payer: string;
+  vault: string;
+  paid: string;
+};
+type Entry = RebateRead & { transaction?: string; awaitingHash?: boolean };
+
+const storage = (key: string) => `${key}.rebates`;
+const id = (row: RebateRead) =>
+  `${row.pool}/${row.epoch}/${row.payer.toLowerCase()}/${row.vault.toLowerCase()}`;
+
+function records(key: string): Entry[] {
+  const list: unknown = JSON.parse(localStorage.getItem(storage(key)) ?? "[]");
+  if (!Array.isArray(list)) return [];
+  return list.filter((row): row is Entry =>
+    Boolean(
+      row &&
+      hash.test(row.pool) &&
+      Number.isSafeInteger(row.epoch) &&
+      row.epoch > 0 &&
+      address.test(row.payer) &&
+      address.test(row.vault) &&
+      /^[1-9][0-9]*$/.test(row.paid) &&
+      (!row.transaction || hash.test(row.transaction)),
+    ),
+  );
+}
+
+export function rememberRebate(key: string, read: RebateRead) {
+  const list = records(key);
+  if (!list.some((row) => id(row) === id(read))) {
+    localStorage.setItem(storage(key), JSON.stringify([...list, read]));
+    window.dispatchEvent(new Event("splitfill:rebates"));
+  }
+}
+
+export function Rebates({
+  storageKey,
+  network,
+  wallet,
+  refreshBalance,
+  onUnauthorized,
+}: {
+  storageKey: string;
+  network: Network;
+  wallet: WalletState;
+  refreshBalance: () => Promise<void>;
+  onUnauthorized: () => void;
+}) {
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [selection, setSelection] = useState("");
+  const [available, setAvailable] = useState<{ id: string; amount: bigint }>();
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const load = () => {
+      try {
+        setEntries(records(storageKey));
+      } catch {
+        setNotice("Saved rebate records could not be read.");
+      }
+    };
+    load();
+    window.addEventListener("splitfill:rebates", load);
+    window.addEventListener("storage", load);
+    return () => {
+      window.removeEventListener("splitfill:rebates", load);
+      window.removeEventListener("storage", load);
+    };
+  }, [storageKey]);
+
+  const owned = entries.filter(
+    (entry) => entry.payer.toLowerCase() === wallet.account?.toLowerCase(),
+  );
+  const entry = owned.find((row) => id(row) === selection) ?? owned[0];
+
+  function persist(row: Entry) {
+    const rows = records(storageKey).map((prior) =>
+      id(prior) === id(row) ? row : prior,
+    );
+    localStorage.setItem(storage(storageKey), JSON.stringify(rows));
+    setEntries(rows);
+  }
+
+  async function inspect(claim: boolean) {
+    if (!entry) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const provider = getWallet();
+      if (!provider)
+        throw new Error("Connect the wallet that bought this read.");
+      const account = await walletAccount(provider, network);
+      if (account.toLowerCase() !== entry.payer.toLowerCase())
+        throw new Error("Connect the wallet that bought this read.");
+      const record = records(storageKey).find((row) => id(row) === id(entry));
+      if (!record) throw new Error("This rebate record is unavailable.");
+      const words =
+        record.pool.slice(2) +
+        BigInt(record.epoch).toString(16).padStart(64, "0");
+      const amount = () =>
+        readUint(
+          provider,
+          record.vault,
+          "0xea96e270" + words + addressWord(account),
+        );
+
+      if (record.transaction) {
+        const receipt = (await provider.request({
+          method: "eth_getTransactionReceipt",
+          params: [record.transaction],
+        })) as { status?: string } | null;
+        if (!receipt) {
+          setNotice("The rebate transaction is confirming.");
+          return;
+        }
+        if (receipt.status !== "0x1" && receipt.status !== "0x0") {
+          setNotice(
+            "The rebate transaction status is unavailable. Check again.",
+          );
+          return;
+        }
+        persist({ ...record, transaction: undefined });
+        setNotice(
+          receipt.status === "0x1"
+            ? `Rebate claimed. Transaction ${record.transaction}`
+            : "The claim reverted. Check the available amount before retrying.",
+        );
+        setAvailable({ id: id(entry), amount: await amount() });
+        await refreshBalance();
+        return;
+      }
+
+      const balance = await amount();
+      setAvailable({ id: id(entry), amount: balance });
+      if (record.awaitingHash) {
+        if (balance === 0n) {
+          persist({ ...record, awaitingHash: undefined });
+          setNotice("There is no remaining claimable rebate.");
+          await refreshBalance();
+        } else {
+          setNotice(
+            "The wallet did not return a transaction hash. Check your wallet activity before sending another claim.",
+          );
+        }
+        return;
+      }
+      if (!claim || balance === 0n) return;
+      const gas = await provider.request({
+        method: "eth_getBalance",
+        params: [account, "latest"],
+      });
+      if (typeof gas === "string" && BigInt(gas) === 0n)
+        throw new Error(
+          "This wallet needs test ETH for the rebate claim transaction.",
+        );
+      persist({ ...record, awaitingHash: true });
+      let transaction: unknown;
+      try {
+        transaction = await provider.request({
+          method: "eth_sendTransaction",
+          params: [
+            {
+              from: account,
+              to: record.vault,
+              data: "0x63f44968" + words,
+              value: "0x0",
+            },
+          ],
+        });
+      } catch (error) {
+        const code = walletErrorCode(error);
+        if (code === 4001 || code === 4100) {
+          persist({ ...record, awaitingHash: undefined });
+        }
+        if (code === 4100) {
+          onUnauthorized();
+          setNotice(
+            "Reconnect your wallet on this network, then try the claim again.",
+          );
+          return;
+        }
+        throw error;
+      }
+      if (typeof transaction !== "string" || !hash.test(transaction))
+        throw new Error(
+          "The wallet did not return a transaction hash. Check your wallet activity before trying again.",
+        );
+      persist({ ...record, transaction, awaitingHash: undefined });
+      setNotice("Claim sent. Check its status after confirmation.");
+    } catch (error) {
+      setNotice(
+        error instanceof Error ? error.message : "Could not check the rebate.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function claim() {
+    if (!entry) return;
+    if (!navigator.locks) {
+      setNotice("This browser cannot safely save the claim before sending it.");
+      return;
+    }
+    await navigator.locks.request(`${storageKey}.claim.${id(entry)}`, () =>
+      inspect(true),
+    );
+  }
+
+  if (!entries.length) return null;
+  const current =
+    entry && available?.id === id(entry) ? available.amount : undefined;
+  return (
+    <div className="wallet-panel rebate-panel" aria-labelledby="rebates-title">
+      <h3 id="rebates-title">My rebates</h3>
+      {!entry ? (
+        <p>Connect the wallet that bought the read to see its rebates.</p>
+      ) : (
+        <>
+          <label htmlFor="rebate-read">Paid read</label>
+          <select
+            id="rebate-read"
+            value={id(entry)}
+            disabled={busy}
+            onChange={(event) => {
+              setSelection(event.target.value);
+              setAvailable(undefined);
+              setNotice("");
+            }}
+          >
+            {owned.map((row) => (
+              <option key={id(row)} value={id(row)}>
+                {row.pool.slice(0, 10)}… · Epoch {row.epoch}
+              </option>
+            ))}
+          </select>
+          <p>Paid {money(entry.paid)} test USDC</p>
+          <p>
+            Claimable{" "}
+            {current === undefined
+              ? "—"
+              : `${money(current.toString())} test USDC`}
+          </p>
+          <div className="rebate-actions">
+            <button
+              className="proof-link"
+              type="button"
+              disabled={busy}
+              onClick={() => void inspect(false)}
+            >
+              {entry.transaction ? "Check claim status" : "Check rebate"}
+            </button>
+            {current !== undefined &&
+              current > 0n &&
+              !entry.transaction &&
+              !entry.awaitingHash && (
+                <button
+                  className="proof-link"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void claim()}
+                >
+                  Claim rebate
+                </button>
+              )}
+          </div>
+        </>
+      )}
+      {notice && <p role="status">{notice}</p>}
+    </div>
+  );
+}

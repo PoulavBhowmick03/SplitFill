@@ -1,0 +1,29 @@
+{
+  "engine": "vLLM Metal 0.32.0",
+  "chip": "Apple M4 Pro",
+  "readers": 30,
+  "cases": [
+    {
+      "tokens": 534,
+      "isolated": {
+        "p50": 89.4,
+        "p95": 91.2
+      },
+      "warm": {
+        "p50": 22.7,
+        "p95": 30.7
+      }
+    },
+    {
+      "tokens": 4006,
+      "isolated": {
+        "p50": 696.2,
+        "p95": 705.6
+      },
+      "warm": {
+        "p50": 41.4,
+        "p95": 43.1
+      }
+    }
+  ]
+}

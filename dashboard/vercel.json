@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm build",
+  "outputDirectory": "out",
+  "rewrites": [
+    { "source": "/v1/pools", "destination": "https://splitfill-market-api.fly.dev/v1/pools" },
+    { "source": "/v1/pools/:path*", "destination": "https://splitfill-market-api.fly.dev/v1/pools/:path*" },
+    { "source": "/v1/fees", "destination": "https://splitfill-market-api.fly.dev/v1/fees" },
+    { "source": "/v1/chat/completions", "destination": "https://splitfill-market-api.fly.dev/v1/chat/completions" }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "pool": "0x0aa17623609833a8c74bce061feda4f1d260b5f9ac96dd667ab2525c69fd404f",
+  "network": "eip155:84532",
+  "engine": "vLLM Metal 0.32.0",
+  "reads": [
+    {
+      "paid": "10000",
+      "transfer": "0xfcd0f30984ffef7c363b6aacc0172826ed8d57b891a73be0f2036816dd14c9db",
+      "vault": "0xb3f0796501425b03b952c7feb6740b6d7a1d70e93440f29b024ea0d003de85a2",
+      "cached_tokens": 0,
+      "quote_to_answer_ms": 266947,
+      "inference_ms": null
+    },
+    {
+      "paid": "5000",
+      "transfer": "0x4047b92cd0e1cb5bcb4221d20161c0184b93eb84ac89238b3b9322174c6e009d",
+      "vault": "0x967640a1f61c5d50f4788c2895f365739799a0c3a8118d83f9ccb50c6132d921",
+      "cached_tokens": 48,
+      "quote_to_answer_ms": 451072,
+      "inference_ms": 295
+    }
+  ],
+  "claim": "0xb5f56f19ee05d55bccb1bd90d61178ad9302f0b8654ed4a62457b63a6ac72c26",
+  "received_units": "5000"
+}
