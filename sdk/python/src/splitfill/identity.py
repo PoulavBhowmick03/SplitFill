@@ -27,47 +27,25 @@ from web3.exceptions import Web3Exception
 
 from .client import Address, PaymentPolicy, SignedRead, _gateway_url
 
-ENS_REGISTRY_ADDRESS = "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e"
+# Canonical ENS entry point on mainnet and testnets. It serves ENSv2 and legacy
+# resolvers alike, so the SDK never reads the old registry directly.
+UNIVERSAL_RESOLVER_ADDRESS = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe"
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 
-ENS_REGISTRY_ABI = [
+UNIVERSAL_RESOLVER_ABI = [
     {
-        "inputs": [{"name": "node", "type": "bytes32"}],
-        "name": "resolver",
-        "outputs": [{"name": "", "type": "address"}],
+        "inputs": [
+            {"name": "name", "type": "bytes"},
+            {"name": "data", "type": "bytes"},
+        ],
+        "name": "resolve",
+        "outputs": [
+            {"name": "result", "type": "bytes"},
+            {"name": "resolver", "type": "address"},
+        ],
         "stateMutability": "view",
         "type": "function",
     }
-]
-
-ENS_RESOLVER_ABI = [
-    {
-        "inputs": [{"name": "node", "type": "bytes32"}],
-        "name": "addr",
-        "outputs": [{"name": "", "type": "address"}],
-        "stateMutability": "view",
-        "type": "function",
-    },
-    {
-        "inputs": [
-            {"name": "node", "type": "bytes32"},
-            {"name": "key", "type": "string"},
-        ],
-        "name": "text",
-        "outputs": [{"name": "", "type": "string"}],
-        "stateMutability": "view",
-        "type": "function",
-    },
-    {
-        "inputs": [
-            {"name": "node", "type": "bytes32"},
-            {"name": "key", "type": "string"},
-        ],
-        "name": "data",
-        "outputs": [{"name": "", "type": "bytes"}],
-        "stateMutability": "view",
-        "type": "function",
-    },
 ]
 
 
@@ -196,41 +174,37 @@ class StaticResolver:
             raise IdentityError(f"no record for {name}") from None
 
 
-ENSIP10_RESOLVE_ABI = [
-    {
-        "inputs": [
-            {"name": "name", "type": "bytes"},
-            {"name": "data", "type": "bytes"},
-        ],
-        "name": "resolve",
-        "outputs": [{"name": "", "type": "bytes"}],
-        "stateMutability": "view",
-        "type": "function",
-    }
-]
-
-# Profile calls and their return types. An ENSv2 PermissionedResolver has no
-# standalone getters and answers these only through ENSIP-10 `resolve`.
+# Profile calls and their return types.
 _PROFILES = {
     "addr": ("addr(bytes32)", ["bytes32"], "address"),
     "text": ("text(bytes32,string)", ["bytes32", "string"], "string"),
     "data": ("data(bytes32,string)", ["bytes32", "string"], "bytes"),
 }
 
+# Universal Resolver custom errors, matched by selector in the RPC error.
+_NO_RESOLVER = (
+    keccak(text="ResolverNotFound(bytes)")[:4].hex(),
+    keccak(text="ResolverNotContract(bytes,address)")[:4].hex(),
+)
+
+
+class _NoResolver(Exception):
+    pass
+
 
 class EnsResolver:
-    """Resolve ENSIP-26/31 gateway records on Ethereum Mainnet or Sepolia via web3.py."""
+    """Resolve ENSIP-26/31 gateway records through the Universal Resolver."""
 
     def __init__(
         self,
         w3: Web3,
         *,
-        registry_address: str = ENS_REGISTRY_ADDRESS,
+        universal_resolver: str = UNIVERSAL_RESOLVER_ADDRESS,
     ) -> None:
         self._w3 = w3
-        self._registry = w3.eth.contract(
-            address=to_checksum_address(registry_address),
-            abi=ENS_REGISTRY_ABI,
+        self._ur = w3.eth.contract(
+            address=to_checksum_address(universal_resolver),
+            abi=UNIVERSAL_RESOLVER_ABI,
         )
 
     @classmethod
@@ -238,56 +212,49 @@ class EnsResolver:
         cls,
         rpc_url: str,
         *,
-        registry_address: str = ENS_REGISTRY_ADDRESS,
+        universal_resolver: str = UNIVERSAL_RESOLVER_ADDRESS,
     ) -> "EnsResolver":
         return cls(
             Web3(Web3.HTTPProvider(rpc_url)),
-            registry_address=registry_address,
+            universal_resolver=universal_resolver,
         )
 
-    def _read(self, resolver_addr: str, name: str, kind: str, *args):
-        """Call a profile getter, falling back to ENSIP-10 `resolve`.
+    def _read(self, name: str, kind: str, *args):
+        """One profile call. Returns None if the resolver lacks the profile.
 
-        Legacy resolvers answer the getter directly. A PermissionedResolver
-        reverts it and answers `resolve(dnsName, calldata)` instead.
+        Raises _NoResolver if the name has no resolver at all.
         """
-        address = to_checksum_address(resolver_addr)
+        signature, arg_types, return_type = _PROFILES[kind]
         node = ENS.namehash(name)
+        calldata = keccak(text=signature)[:4] + abi_encode(arg_types, [node, *args])
         try:
-            direct = self._w3.eth.contract(address=address, abi=ENS_RESOLVER_ABI)
-            return getattr(direct.functions, kind)(node, *args).call()
-        except (Web3Exception, ValueError):
-            signature, arg_types, return_type = _PROFILES[kind]
-            calldata = keccak(text=signature)[:4] + abi_encode(arg_types, [node, *args])
-            wildcard = self._w3.eth.contract(address=address, abi=ENSIP10_RESOLVE_ABI)
-            raw = wildcard.functions.resolve(dns_encode(name), calldata).call()
-            return abi_decode([return_type], raw)[0]
+            result, _resolver = self._ur.functions.resolve(
+                dns_encode(name), calldata
+            ).call()
+        except (Web3Exception, ValueError) as error:
+            text = f"{error} {getattr(error, 'data', '')}".lower()
+            if any(selector in text for selector in _NO_RESOLVER):
+                raise _NoResolver from error
+            return None
+        try:
+            return abi_decode([return_type], result)[0]
+        except Exception:
+            return None
 
     def resolve_gateway(self, name: str) -> GatewayRecord:
         if not ENS.is_valid_name(name):
             raise IdentityError(f"invalid ENS name {name!r}")
-        node = ENS.namehash(name)
         try:
-            resolver_addr = self._registry.functions.resolver(node).call()
-        except (Web3Exception, ValueError) as error:
-            raise IdentityError(f"ENS registry lookup failed for {name}") from error
-        if not resolver_addr or resolver_addr.lower() == ZERO_ADDRESS:
-            raise IdentityError(f"no resolver configured for {name}")
-
-        try:
-            pay_to = self._read(resolver_addr, name, "addr")
-        except (Web3Exception, ValueError) as error:
-            raise IdentityError(f"address resolution failed for {name}") from error
-        if not pay_to or pay_to.lower() == ZERO_ADDRESS:
+            pay_to = self._read(name, "addr")
+        except _NoResolver:
+            raise IdentityError(f"no resolver configured for {name}") from None
+        if not pay_to or str(pay_to).lower() == ZERO_ADDRESS:
             raise IdentityError(f"no address record for {name}")
         pay_to = to_checksum_address(pay_to)
 
         endpoint = ""
         for key in ("agent-endpoint[http]", "agent-endpoint", "url"):
-            try:
-                value = self._read(resolver_addr, name, "text", key)
-            except (Web3Exception, ValueError):
-                value = ""
+            value = self._read(name, "text", key)
             if isinstance(value, str) and value.strip():
                 endpoint = value.strip()
                 break
@@ -300,21 +267,15 @@ class EnsResolver:
                 f"invalid endpoint URL for {name}: {endpoint!r}"
             ) from error
 
-        context: str | None = None
-        try:
-            raw_ctx = self._read(resolver_addr, name, "text", "agent-context")
-            if isinstance(raw_ctx, str) and raw_ctx.strip():
-                context = raw_ctx.strip()
-        except (Web3Exception, ValueError):
-            context = None
+        raw_ctx = self._read(name, "text", "agent-context")
+        context = (
+            raw_ctx.strip() if isinstance(raw_ctx, str) and raw_ctx.strip() else None
+        )
 
+        raw_pref = self._read(name, "data", "payment-preference")
         prefs: tuple[PaymentPreference, ...] = ()
-        try:
-            raw_pref = self._read(resolver_addr, name, "data", "payment-preference")
-            if isinstance(raw_pref, (bytes, bytearray)):
-                prefs = decode_payment_preferences(bytes(raw_pref))
-        except (Web3Exception, ValueError):
-            prefs = ()
+        if isinstance(raw_pref, (bytes, bytearray)) and raw_pref:
+            prefs = decode_payment_preferences(bytes(raw_pref))
 
         return GatewayRecord(
             name=name,

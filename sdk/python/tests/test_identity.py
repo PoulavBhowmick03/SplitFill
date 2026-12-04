@@ -5,7 +5,7 @@ import pytest
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from ens import ENS
-from eth_abi import encode
+from eth_abi import decode, encode
 from eth_utils import keccak
 from web3 import Web3
 from web3.providers.base import BaseProvider
@@ -13,8 +13,7 @@ from web3.providers.base import BaseProvider
 from splitfill import Client, PaymentPolicy, ReadRequest
 from splitfill.client import ProtocolError
 from splitfill.identity import (
-    ENS_REGISTRY_ADDRESS,
-    ZERO_ADDRESS,
+    UNIVERSAL_RESOLVER_ADDRESS,
     CONSENT_TYPES,
     EnsResolver,
     GatewayRecord,
@@ -43,18 +42,18 @@ RESOLVER_ADDR = "0x" + "77" * 20
 
 
 class StubProvider(BaseProvider):
+    """Answers Universal Resolver `resolve(bytes,bytes)` like the real contract."""
+
     def __init__(
         self,
         *,
-        resolver: str = RESOLVER_ADDR,
+        resolver: str | None = RESOLVER_ADDR,
         addr: str = RECIPIENT,
         texts: dict[str, str] | None = None,
         data: dict[str, bytes] | None = None,
-        permissioned: bool = False,
     ) -> None:
         super().__init__()
-        self.permissioned = permissioned
-        self.resolver = resolver
+        self.resolver = resolver  # None means the name has no resolver
         self.addr = addr
         self.texts = texts or {}
         self.data = data or {}
@@ -74,58 +73,34 @@ class StubProvider(BaseProvider):
         def sel(sig: str) -> bytes:
             return keccak(text=sig)[:4]
 
-        if self.permissioned and to == self.resolver.lower():
-            # ENSv2 PermissionedResolver: no standalone getters, only ENSIP-10.
-            if selector == sel("resolve(bytes,bytes)"):
-                from eth_abi import decode
-
-                dns, inner = decode(["bytes", "bytes"], payload[4:])
-                assert dns == dns_encode(NAME)
-                kind = inner[:4]
-                if kind == sel("addr(bytes32)"):
-                    value = encode(["address"], [self.addr])
-                elif kind == sel("text(bytes32,string)"):
-                    _, key = decode(["bytes32", "string"], inner[4:])
-                    value = encode(["string"], [self.texts.get(key, "")])
-                elif kind == sel("data(bytes32,string)"):
-                    _, key = decode(["bytes32", "string"], inner[4:])
-                    value = encode(["bytes"], [self.data.get(key, b"")])
-                else:
-                    raise AssertionError(f"unexpected profile {kind.hex()}")
-                result = encode(["bytes"], [value])
-                return {"jsonrpc": "2.0", "id": 1, "result": "0x" + result.hex()}
-            if selector != sel("resolver(bytes32)"):
-                return {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "error": {"code": 3, "message": "execution reverted"},
-                }
-
-        if to == ENS_REGISTRY_ADDRESS.lower() and selector == sel("resolver(bytes32)"):
-            result = encode(["address"], [self.resolver])
-            return {"jsonrpc": "2.0", "id": 1, "result": "0x" + result.hex()}
-        if to == self.resolver.lower() and selector == sel("addr(bytes32)"):
-            result = encode(["address"], [self.addr])
-            return {"jsonrpc": "2.0", "id": 1, "result": "0x" + result.hex()}
-        if to == self.resolver.lower() and selector == sel("text(bytes32,string)"):
-            from eth_abi import decode
-
-            _, key = decode(["bytes32", "string"], payload[4:])
-            result = encode(["string"], [self.texts.get(key, "")])
-            return {"jsonrpc": "2.0", "id": 1, "result": "0x" + result.hex()}
-        if to == self.resolver.lower() and selector == sel("data(bytes32,string)"):
-            from eth_abi import decode
-
-            _, key = decode(["bytes32", "string"], payload[4:])
-            if key not in self.data:
-                return {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "error": {"code": -32000, "message": "not implemented"},
-                }
-            result = encode(["bytes"], [self.data[key]])
-            return {"jsonrpc": "2.0", "id": 1, "result": "0x" + result.hex()}
-        raise AssertionError(f"unexpected call to {to} selector {selector.hex()}")
+        assert to == UNIVERSAL_RESOLVER_ADDRESS.lower()
+        assert selector == sel("resolve(bytes,bytes)")
+        dns, inner = decode(["bytes", "bytes"], payload[4:])
+        assert dns == dns_encode(NAME)
+        if self.resolver is None:
+            revert = sel("ResolverNotFound(bytes)") + encode(["bytes"], [dns])
+            return {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {
+                    "code": 3,
+                    "message": "execution reverted",
+                    "data": "0x" + revert.hex(),
+                },
+            }
+        kind = inner[:4]
+        if kind == sel("addr(bytes32)"):
+            value = encode(["address"], [self.addr])
+        elif kind == sel("text(bytes32,string)"):
+            _, key = decode(["bytes32", "string"], inner[4:])
+            value = encode(["string"], [self.texts.get(key, "")])
+        elif kind == sel("data(bytes32,string)"):
+            _, key = decode(["bytes32", "string"], inner[4:])
+            value = encode(["bytes"], [self.data.get(key, b"")])
+        else:
+            raise AssertionError(f"unexpected profile {kind.hex()}")
+        result = encode(["bytes", "address"], [value, self.resolver])
+        return {"jsonrpc": "2.0", "id": 1, "result": "0x" + result.hex()}
 
 
 def record(pay_to: str) -> GatewayRecord:
@@ -193,7 +168,7 @@ def test_ens_resolver_reads_ensip_26_and_31_records() -> None:
 
 
 def test_ens_resolver_rejects_missing_resolver_or_bad_endpoint() -> None:
-    no_resolver = EnsResolver(Web3(StubProvider(resolver=ZERO_ADDRESS)))
+    no_resolver = EnsResolver(Web3(StubProvider(resolver=None)))
     with pytest.raises(IdentityError, match="no resolver"):
         no_resolver.resolve_gateway(NAME)
 
@@ -344,16 +319,3 @@ def test_shared_consent_fixture_recovers_to_its_account() -> None:
         )
         == fixture["account"]
     )
-
-
-def test_ens_resolver_reads_a_permissioned_resolver_through_ensip_10() -> None:
-    pref = encode_erc7930_eip155(84532, ASSET)
-    provider = StubProvider(
-        permissioned=True,
-        texts={"agent-endpoint[http]": "https://gateway.example.com/"},
-        data={"payment-preference": pref},
-    )
-    resolved = EnsResolver(Web3(provider)).resolve_gateway(NAME)
-    assert resolved.endpoint == "https://gateway.example.com"
-    assert resolved.pay_to.lower() == RECIPIENT.lower()
-    assert resolved.payment_preferences[0].chain_id == 84532

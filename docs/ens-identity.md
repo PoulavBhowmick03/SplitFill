@@ -43,10 +43,12 @@ The listed account signs once with `splitfill.identity.sign_consent(name, key, e
 
 `fixtures/ens/consent.json` holds a consent signed by the SDK. The TypeScript verifier accepts it and the SDK tests recover its signer, so the two stay in step. The spec's own type hash and Sepolia and mainnet domain separators are checked in `ens/test/verify.test.ts`.
 
-## 4. Resolver kinds
+## 4. Reads and writes
 
-Per the ENSv2 docs, a PermissionedResolver has no standalone getters. It answers profile calls through ENSIP-10 `resolve(bytes name, bytes data)`, and its setters take a DNS-encoded name (`setData(bytes,string,bytes)` is `0xeb4b73bb`, `setAddress(bytes,uint256,bytes)` is `0xb4436dde`). A legacy resolver takes a node.
+**Reads** go through the Universal Resolver, `0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe` on mainnet and testnets, with `resolve(bytes dnsName, bytes profileCall) returns (bytes result, address resolver)`. It serves ENSv2 and legacy resolvers alike. The SDK (`EnsResolver`) and the `ens/` verifier use it and never read the old registry. Override with `SPLITFILL_ENS_UNIVERSAL_RESOLVER`. A name with no resolver is `unresolved`.
 
-- Reads (`sdk/python` `EnsResolver`, `ens/` verifier): call the direct getter, and fall back to `resolve` if it reverts.
-- Writes (`ens/src/provision.ts`): `permissioned` by default. Set `SPLITFILL_RESOLVER_STYLE=legacy` for a legacy resolver.
-- Both read paths are tested against stubs only. `just ens-smoke` writes and reads back one record on a real Sepolia name. It needs `SPLITFILL_SMOKE_KEY`, `SPLITFILL_SMOKE_NAME` and `SPLITFILL_ENS_RPC_URL`, sends a transaction, and refuses any chain except Sepolia.
+**Writes** go to the name's own resolver. Per the ENSv2 docs, a PermissionedResolver has no standalone getters and its setters take a DNS-encoded name (`setData(bytes,string,bytes)` is `0xeb4b73bb`, `setAddress(bytes,uint256,bytes)` is `0xb4436dde`). `ens/src/provision.ts` defaults to that style. Set `SPLITFILL_RESOLVER_STYLE=legacy` for a legacy resolver.
+
+**Checked live on Sepolia (read-only):** `splitfill.eth` is not in the old registry. The Universal Resolver finds resolver `0x565115931c575e3146002a2D0f7d2e1c77C85F09`, which reports support for the name-based setters and ENSIP-10, and none of the legacy getters. Reads of its `addr` return the owner wallet. No gateway records are written yet.
+
+`just ens-smoke` writes and reads back one record on a real Sepolia name. It needs `SPLITFILL_SMOKE_KEY`, `SPLITFILL_SMOKE_NAME` and `SPLITFILL_ENS_RPC_URL`, sends a transaction, and refuses any chain except Sepolia.

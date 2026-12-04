@@ -22,7 +22,7 @@ import { settersFor } from "./provision.ts";
 import {
   createRpcEnsReader,
   dnsEncode,
-  DEFAULT_ENS_REGISTRY,
+  findResolver,
 } from "./verify.ts";
 
 const KEY = "splitfill-smoke";
@@ -43,13 +43,8 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const node = namehash(name);
-  const resolver = await publicClient.readContract({
-    address: DEFAULT_ENS_REGISTRY,
-    abi: parseAbi(["function resolver(bytes32) view returns (address)"]),
-    functionName: "resolver",
-    args: [node],
-  });
-  if (/^0x0+$/.test(resolver)) {
+  const resolver = await findResolver(rpc, name, { chainId: sepolia.id });
+  if (!resolver) {
     console.error(`${name} has no resolver. Set one before writing records.`);
     process.exit(1);
   }

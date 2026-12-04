@@ -17,7 +17,7 @@ from splitfill import (
 )
 from splitfill.client import SignedRead
 from splitfill.identity import (
-    ENS_REGISTRY_ADDRESS,
+    UNIVERSAL_RESOLVER_ADDRESS,
     EnsResolver,
     attach_name,
     policy_for,
@@ -54,8 +54,10 @@ def main() -> None:
         help="Ethereum or Sepolia RPC URL for ENS lookups",
     )
     parser.add_argument(
-        "--ens-registry",
-        default=os.environ.get("SPLITFILL_ENS_REGISTRY", ENS_REGISTRY_ADDRESS),
+        "--ens-universal-resolver",
+        default=os.environ.get(
+            "SPLITFILL_ENS_UNIVERSAL_RESOLVER", UNIVERSAL_RESOLVER_ADDRESS
+        ),
     )
     parser.add_argument(
         "--agent-name", help="Optional ENS subname claimed by the buyer"
@@ -90,7 +92,7 @@ def buy(args: argparse.Namespace) -> None:
                 "provide --ens-rpc or SPLITFILL_ENS_RPC_URL with --gateway-name"
             )
         record = EnsResolver.from_rpc(
-            args.ens_rpc, registry_address=args.ens_registry
+            args.ens_rpc, universal_resolver=args.ens_universal_resolver
         ).resolve_gateway(args.gateway_name)
         gateway_url = record.endpoint
         policy = policy_for(

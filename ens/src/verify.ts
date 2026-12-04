@@ -1,4 +1,6 @@
 import {
+  BaseError,
+  ContractFunctionRevertedError,
   createPublicClient,
   decodeAbiParameters,
   encodeFunctionData,
@@ -16,17 +18,22 @@ import {
 } from "viem";
 import { mainnet, sepolia } from "viem/chains";
 
-export const DEFAULT_ENS_REGISTRY: Address =
-  "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e";
-const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
+/**
+ * Canonical ENS entry point on mainnet and testnets. It resolves names for
+ * ENSv2 and legacy resolvers alike, so reads never need the old registry.
+ */
+export const DEFAULT_UNIVERSAL_RESOLVER: Address =
+  "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe";
 
-const REGISTRY_ABI = parseAbi([
-  "function resolver(bytes32 node) view returns (address)",
+const UNIVERSAL_RESOLVER_ABI = parseAbi([
+  "function resolve(bytes name, bytes data) view returns (bytes result, address resolver)",
+  "error ResolverNotFound(bytes name)",
+  "error ResolverNotContract(bytes name, address resolver)",
+  "error UnsupportedResolverProfile(bytes4 selector)",
+  "error ResolverError(bytes errorData)",
+  "error HttpError(uint16 status, string message)",
 ]);
-const WILDCARD_ABI = parseAbi([
-  "function resolve(bytes name, bytes data) view returns (bytes)",
-]);
-const RESOLVER_ABI = parseAbi([
+const PROFILE_ABI = parseAbi([
   "function addr(bytes32 node) view returns (address)",
   "function data(bytes32 node, string key) view returns (bytes)",
 ]);
@@ -70,7 +77,7 @@ export type NameClaim = {
 
 /** Reads the name's ENS records on the chain the name lives on. */
 export type EnsReader = {
-  hasResolver(node: Hex): Promise<boolean>;
+  hasResolver(name: string, node: Hex): Promise<boolean>;
   /** ENSIP-24 data record. "0x" when absent or unsupported. */
   data(name: string, node: Hex, key: string): Promise<Hex>;
 };
@@ -157,56 +164,94 @@ export function consentTypedData(check: Omit<ConsentCheck, "signature">) {
   } as const;
 }
 
+type ProfileOutcome =
+  | { kind: "ok"; result: Hex; resolver: Address }
+  | { kind: "no_resolver" }
+  | { kind: "unsupported" };
+
+function createUniversalResolverClient(
+  rpcUrl: string,
+  options?: { chainId?: number; universalResolver?: Address },
+) {
+  const chain = options?.chainId === sepolia.id ? sepolia : mainnet;
+  const client = createPublicClient({ chain, transport: http(rpcUrl) });
+  const address = options?.universalResolver ?? DEFAULT_UNIVERSAL_RESOLVER;
+
+  /** One profile call through the Universal Resolver. */
+  async function profile(name: string, calldata: Hex): Promise<ProfileOutcome> {
+    try {
+      const [result, resolver] = await client.readContract({
+        address,
+        abi: UNIVERSAL_RESOLVER_ABI,
+        functionName: "resolve",
+        args: [dnsEncode(name), calldata],
+      });
+      return { kind: "ok", result, resolver };
+    } catch (error) {
+      const revert =
+        error instanceof BaseError
+          ? error.walk((e) => e instanceof ContractFunctionRevertedError)
+          : null;
+      const errorName =
+        revert instanceof ContractFunctionRevertedError
+          ? revert.data?.errorName
+          : undefined;
+      if (errorName === "ResolverNotFound" || errorName === "ResolverNotContract") {
+        return { kind: "no_resolver" };
+      }
+      if (
+        errorName === "UnsupportedResolverProfile" ||
+        errorName === "ResolverError" ||
+        errorName === "HttpError"
+      ) {
+        return { kind: "unsupported" };
+      }
+      throw error; // network or RPC failure: let the caller report unavailable
+    }
+  }
+  return { profile };
+}
+
+/** The resolver contract serving `name`, or null when the name has none. */
+export async function findResolver(
+  rpcUrl: string,
+  name: string,
+  options?: { chainId?: number; universalResolver?: Address },
+): Promise<Address | null> {
+  const { profile } = createUniversalResolverClient(rpcUrl, options);
+  const outcome = await profile(
+    name,
+    encodeFunctionData({ abi: PROFILE_ABI, functionName: "addr", args: [namehash(name)] }),
+  );
+  return outcome.kind === "ok" ? outcome.resolver : null;
+}
+
 export function createRpcEnsReader(
   rpcUrl: string,
-  options?: { chainId?: number; registryAddress?: Address },
+  options?: { chainId?: number; universalResolver?: Address },
 ): EnsReader {
-  const chain = options?.chainId === sepolia.id ? sepolia : mainnet;
-  const registry = options?.registryAddress ?? DEFAULT_ENS_REGISTRY;
-  const client = createPublicClient({ chain, transport: http(rpcUrl) });
-  const resolverOf = (node: Hex) =>
-    client.readContract({
-      address: registry,
-      abi: REGISTRY_ABI,
-      functionName: "resolver",
-      args: [node],
-    });
+  const { profile } = createUniversalResolverClient(rpcUrl, options);
   return {
-    async hasResolver(node) {
-      return (await resolverOf(node)).toLowerCase() !== ZERO_ADDRESS;
+    async hasResolver(name, node) {
+      const outcome = await profile(
+        name,
+        encodeFunctionData({ abi: PROFILE_ABI, functionName: "addr", args: [node] }),
+      );
+      // "unsupported" still means a resolver exists, it just has no address.
+      return outcome.kind !== "no_resolver";
     },
     async data(name, node, key) {
-      const resolver = await resolverOf(node);
-      if (resolver.toLowerCase() === ZERO_ADDRESS) {
+      const outcome = await profile(
+        name,
+        encodeFunctionData({ abi: PROFILE_ABI, functionName: "data", args: [node, key] }),
+      );
+      if (outcome.kind !== "ok") {
         return "0x";
       }
       try {
-        return await client.readContract({
-          address: resolver,
-          abi: RESOLVER_ABI,
-          functionName: "data",
-          args: [node, key],
-        });
-      } catch {
-        // An ENSv2 PermissionedResolver has no standalone getters and
-        // answers the same profile call through ENSIP-10 `resolve`.
-      }
-      try {
-        const calldata = encodeFunctionData({
-          abi: RESOLVER_ABI,
-          functionName: "data",
-          args: [node, key],
-        });
-        const answer = await client.readContract({
-          address: resolver,
-          abi: WILDCARD_ABI,
-          functionName: "resolve",
-          args: [dnsEncode(name), calldata],
-        });
-        const [value] = decodeAbiParameters([{ type: "bytes" }], answer);
+        const [value] = decodeAbiParameters([{ type: "bytes" }], outcome.result);
         return value;
       } catch {
-        // Neither path is implemented: treat the record as absent.
         return "0x";
       }
     },
@@ -289,7 +334,7 @@ export async function verifyClaim(
   }
   const account = getAddress(claim.account);
   const node = namehash(name);
-  if (!(await options.reader.hasResolver(node))) {
+  if (!(await options.reader.hasResolver(name, node))) {
     return { verified: false, reason: "unresolved" };
   }
 

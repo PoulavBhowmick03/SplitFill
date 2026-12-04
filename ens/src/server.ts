@@ -3,7 +3,7 @@ import { isAddress, type Address } from "viem";
 import {
   createRpcEnsReader,
   createSignatureVerifier,
-  DEFAULT_ENS_REGISTRY,
+  DEFAULT_UNIVERSAL_RESOLVER,
   verifyClaim,
   type EnsReader,
   type NameClaim,
@@ -111,18 +111,18 @@ function main(): void {
     throw new Error("SPLITFILL_ENS_RPC_URL is required");
   }
   const chainId = Number(process.env.SPLITFILL_ENS_CHAIN_ID ?? "1");
-  const registryRaw = process.env.SPLITFILL_ENS_REGISTRY;
-  let registry: Address = DEFAULT_ENS_REGISTRY;
-  if (registryRaw) {
-    if (!isAddress(registryRaw)) {
-      throw new Error("SPLITFILL_ENS_REGISTRY must be an address");
+  const universalRaw = process.env.SPLITFILL_ENS_UNIVERSAL_RESOLVER;
+  let universalResolver: Address = DEFAULT_UNIVERSAL_RESOLVER;
+  if (universalRaw) {
+    if (!isAddress(universalRaw)) {
+      throw new Error("SPLITFILL_ENS_UNIVERSAL_RESOLVER must be an address");
     }
-    registry = registryRaw;
+    universalResolver = universalRaw;
   }
   const port = Number(process.env.ENS_VERIFIER_PORT ?? "8083");
   const reader = createRpcEnsReader(rpcUrl, {
     chainId,
-    registryAddress: registry,
+    universalResolver,
   });
   // Optional RPCs for the chains payers use, so contract accounts verify via
   // ERC-1271. Example: SPLITFILL_ACCOUNT_RPC_URL_84532.
