@@ -1,0 +1,22 @@
+{
+	admin off
+	auto_https off
+}
+
+http://:18100 {
+	bind 127.0.0.1
+	@api path /healthz /v1/chat/completions /v1/fees /v1/pools /v1/pools/*
+	handle @api {
+		reverse_proxy 127.0.0.1:18101
+	}
+
+	@internal path /v1/*
+	handle @internal {
+		respond 404
+	}
+
+	handle {
+		root * dashboard/out
+		file_server
+	}
+}
