@@ -11,7 +11,7 @@ interface RentVm {
     function stopBroadcast() external;
 }
 
-contract CheckpointCarpoolRent {
+contract CheckpointSplitFillRent {
     error BadConfiguration();
 
     RentVm private constant VM = RentVm(address(uint160(uint256(keccak256("hevm cheat code")))));
@@ -19,12 +19,12 @@ contract CheckpointCarpoolRent {
     /// @notice Publishes a reviewed gateway rent checkpoint to Anvil or Base Sepolia.
     function run() external {
         if (block.chainid != 84532 && block.chainid != 31337) revert BadConfiguration();
-        PoolRegistry registry = PoolRegistry(VM.envAddress("CARPOOL_REGISTRY"));
-        address operator = VM.envAddress("CARPOOL_OPERATOR_ADDRESS");
-        bytes32 pool = VM.envBytes32("CARPOOL_POOL_ID");
-        uint256 epoch = VM.envUint("CARPOOL_RENT_EPOCH");
-        uint256 step = VM.envUint("CARPOOL_RENT_STEP");
-        uint256 remaining = VM.envUint("CARPOOL_RENT_REMAINING");
+        PoolRegistry registry = PoolRegistry(VM.envAddress("SPLITFILL_REGISTRY"));
+        address operator = VM.envAddress("SPLITFILL_OPERATOR_ADDRESS");
+        bytes32 pool = VM.envBytes32("SPLITFILL_POOL_ID");
+        uint256 epoch = VM.envUint("SPLITFILL_RENT_EPOCH");
+        uint256 step = VM.envUint("SPLITFILL_RENT_STEP");
+        uint256 remaining = VM.envUint("SPLITFILL_RENT_REMAINING");
         if (operator != registry.OPERATOR() || step == 0 || step > type(uint64).max || remaining > type(uint128).max) {
             revert BadConfiguration();
         }

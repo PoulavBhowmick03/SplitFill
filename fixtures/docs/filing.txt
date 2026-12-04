@@ -1,4 +1,4 @@
-Northwind Transit publishes this fictional quarterly report for the Carpool test suite.
+Northwind Transit publishes this fictional quarterly report for the SplitFill test suite.
 The company operates regional passenger rail and maintains service depots across three districts.
 Quarterly fare revenue increased by six percent after the new weekend schedule took effect.
 Operating expenses increased by two percent due to higher electricity prices and maintenance.

@@ -14,7 +14,7 @@ interface DeployVm {
     function stopBroadcast() external;
 }
 
-contract DeployCarpool {
+contract DeploySplitFill {
     using SafeERC20 for IERC20;
 
     error WrongChain(uint256 chain);
@@ -28,9 +28,9 @@ contract DeployCarpool {
         if (block.chainid != 84532 && block.chainid != 31337) {
             revert WrongChain(block.chainid);
         }
-        address operator = VM.envAddress("CARPOOL_OPERATOR_ADDRESS");
-        address asset = block.chainid == 84532 ? BASE_SEPOLIA_USDC : VM.envAddress("CARPOOL_USDC");
-        uint256 allowance = VM.envOr("CARPOOL_VAULT_ALLOWANCE", uint256(20_000_000));
+        address operator = VM.envAddress("SPLITFILL_OPERATOR_ADDRESS");
+        address asset = block.chainid == 84532 ? BASE_SEPOLIA_USDC : VM.envAddress("SPLITFILL_USDC");
+        uint256 allowance = VM.envOr("SPLITFILL_VAULT_ALLOWANCE", uint256(20_000_000));
         if (
             operator == address(0) || asset.code.length == 0 || IERC20Metadata(asset).decimals() != 6 || allowance == 0
                 || allowance == type(uint256).max

@@ -1,4 +1,4 @@
-# Carpool
+# SplitFill
 
 A shared-context market for LLM inference. Agents that read the same public document share one prefill and split its cost fairly.
 
@@ -6,7 +6,7 @@ A shared-context market for LLM inference. Agents that read the same public docu
 
 AI agents keep re-reading the same public documents: filings, protocol docs, papers, codebases. Each agent pays full prefill. Hosted providers scope prompt caches per account or organization for a good reason. Gu et al. ("Auditing Prompt Caching in Language Model APIs", arXiv 2502.07776) detected global cache sharing across users at seven API providers, including OpenAI, which leaks information about other users' prompts through timing. For public content, isolation is wasted compute.
 
-"Can I Buy Your KV Cache?" (Zhang, arXiv 2606.13361, June 2026) shows that loading a precomputed KV cache is token-exact with prefill (24/24 greedy tokens) and argues for hosting the KV provider-side. That paper lists "a cross-party payment layer" among its open problems. Carpool builds that layer.
+"Can I Buy Your KV Cache?" (Zhang, arXiv 2606.13361, June 2026) shows that loading a precomputed KV cache is token-exact with prefill (24/24 greedy tokens) and argues for hosting the KV provider-side. That paper lists "a cross-party payment layer" among its open problems. SplitFill builds that layer.
 
 ## How it works
 
@@ -45,7 +45,7 @@ Each pool holds a rent balance. It drains at a base rate set by an EIP-1559 styl
 
 ```mermaid
 flowchart LR
-  A[Agents + Python SDK] -->|OpenAI request + X-Carpool-Pool| G[Rust gateway]
+  A[Agents + Python SDK] -->|OpenAI request + X-SplitFill-Pool| G[Rust gateway]
   G -->|402 PAYMENT-REQUIRED| A
   A -->|PAYMENT-SIGNATURE| G
   G -->|verify / settle| F[x402 facilitator CDP or x402.org]
@@ -62,7 +62,7 @@ flowchart LR
 ## Planned repo layout
 
 ```
-carpool/
+splitfill/
   README.md  AGENTS.md  CLAUDE.md  PLAN.md  justfile
   gateway/     Rust: axum proxy, x402, pricing, rent, residency, metrics
   contracts/   Solidity + Foundry: PoolRegistry, RebateVault
@@ -98,7 +98,7 @@ The facilitator submits one transaction per read. The vault transfers the author
 | `GET /v1/fees?blocks=N` | Recent cache utilization and base fees, with the next fee at the end |
 | `GET /v1/pools` | Bundled public pool and delayed reader bucket |
 | `GET /v1/pools/{id}` | Pool model, template, epoch, and delayed reader bucket |
-| `POST /v1/chat/completions` | One non-streaming question. Select the pool with `X-Carpool-Pool` or `carpool.pool_id`. The first request returns an exact quote. Replay with `PAYMENT-SIGNATURE` for a completion and `PAYMENT-RESPONSE`. |
+| `POST /v1/chat/completions` | One non-streaming question. Select the pool with `X-SplitFill-Pool` or `splitfill.pool_id`. The first request returns an exact quote. Replay with `PAYMENT-SIGNATURE` for a completion and `PAYMENT-RESPONSE`. |
 | `GET /v1/pools/{id}/rebate` | Cumulative entitlement for an earlier read. Supply its original `PAYMENT-SIGNATURE`. Use the vault for the outstanding claimable balance. |
 
 ### Local configuration
@@ -107,13 +107,13 @@ The demo allocates loopback ports and sets the gateway configuration for each ru
 
 Set `VLLM_KV_EVENTS` to subscribe to a dedicated vLLM event publisher. Set `VLLM_KV_TOPIC` if the topic differs from `kv`. The gateway uses the model tokenizer to identify complete public prefix blocks.
 
-A paid receipt can include `carpool.cache_residency_before` with `resident`, `cold`, or `unknown`. This field describes the public prefix before dispatch. A sequence gap, disconnect, or 30 seconds without a batch invalidates the observation.
+A paid receipt can include `splitfill.cache_residency_before` with `resident`, `cold`, or `unknown`. This field describes the public prefix before dispatch. A sequence gap, disconnect, or 30 seconds without a batch invalidates the observation.
 
-The gateway samples vLLM cache use when its metrics are available. Set `CARPOOL_FEE_INITIAL` for the first base fee in atomic units. Set `CARPOOL_FEE_INTERVAL_SECONDS` for the sample interval. The defaults are 1,000 atomic units and five seconds. The fee targets 70% utilization and changes by at most 12.5% per sample. The gateway saves fee history in SQLite.
+The gateway samples vLLM cache use when its metrics are available. Set `SPLITFILL_FEE_INITIAL` for the first base fee in atomic units. Set `SPLITFILL_FEE_INTERVAL_SECONDS` for the sample interval. The defaults are 1,000 atomic units and five seconds. The fee targets 70% utilization and changes by at most 12.5% per sample. The gateway saves fee history in SQLite.
 
-Set `CARPOOL_RENT_INITIAL_BALANCE` when creating the gateway database to enable a local rent account. Rent requires a KV event feed. Each fee sample debits the current fee for every observed public prefix block. Discovery reports the delayed balance as `rent_balance`. At zero, the gateway stops accepting new reads and can still reconcile or replay earlier payments.
+Set `SPLITFILL_RENT_INITIAL_BALANCE` when creating the gateway database to enable a local rent account. Rent requires a KV event feed. Each fee sample debits the current fee for every observed public prefix block. Discovery reports the delayed balance as `rent_balance`. At zero, the gateway stops accepting new reads and can still reconcile or replay earlier payments.
 
-Run `python bench/rent_checkpoint.py PATH_TO_GATEWAY_DB` to export the latest checkpoint. Use the exported values with `contracts/script/CheckpointRent.s.sol:CheckpointCarpoolRent`. A zero-balance checkpoint closes the epoch and preserves existing rebate claims. Run `just gpu-rent-smoke` against the dedicated vLLM accounting profile to test the full local path.
+Run `python bench/rent_checkpoint.py PATH_TO_GATEWAY_DB` to export the latest checkpoint. Use the exported values with `contracts/script/CheckpointRent.s.sol:CheckpointSplitFillRent`. A zero-balance checkpoint closes the epoch and preserves existing rebate claims. Run `just gpu-rent-smoke` against the dedicated vLLM accounting profile to test the full local path.
 
 
 The gateway accepts one public fixture, one epoch, and one read per wallet. It adds a per-read reference between the public prefix and the question to prevent reuse of private question blocks. The SQLite database retains completion bodies for receipt replay. Discovery delays reader buckets, while each payment quote includes its current index and price.
@@ -141,7 +141,7 @@ The local M4 Pro smoke test uses the 4-bit Qwen2.5-0.5B checkpoint. It checks re
 
 On CUDA, run `just gpu-serve accounting` in one terminal. When the server is ready, run `just gpu-accounting` in another terminal.
 
-On Metal, serve the checkpoint with the same accounting profile. Use model aliases `carpool-a` and `carpool-b`, a 1,024-token context, and 96 cache blocks of 16 tokens. Enable prefix caching, prompt token details, and the `kv` topic. Pass the server URL and IPC endpoint to `just gpu-accounting`.
+On Metal, serve the checkpoint with the same accounting profile. Use model aliases `splitfill-a` and `splitfill-b`, a 1,024-token context, and 96 cache blocks of 16 tokens. Enable prefix caching, prompt token details, and the `kv` topic. Pass the server URL and IPC endpoint to `just gpu-accounting`.
 
 The benchmark deploys a disposable Anvil vault and runs 50 settled reads per pool. It fills the shared cache under unrelated salts before reads 25, 51, and 77. The JSON report distinguishes gateway ledger predictions, KV-event counts, and response usage.
 
@@ -149,7 +149,7 @@ On the M4 Pro, the settled-read prediction agreed with KV events on 94 of 100 re
 
 ## Isolated and pooled benchmarks
 
-Run `just bench-pooled-cost` to measure prefix charges and claimable rebates on Anvil. For latency, run `just gpu-serve` on CUDA, then run `just gpu-ttft`. On Metal, use the `carpool-smoke` model alias from the smoke test and pass the server URL to `just gpu-ttft`.
+Run `just bench-pooled-cost` to measure prefix charges and claimable rebates on Anvil. For latency, run `just gpu-serve` on CUDA, then run `just gpu-ttft`. On Metal, use the `splitfill-smoke` model alias from the smoke test and pass the server URL to `just gpu-ttft`.
 
 ### Time to first token
 
@@ -194,7 +194,7 @@ See the [market pilot runbook](docs/market-pilot.md) for the gateway, buyer, and
 2. Switch to pooled salts. The founder's receipt shows its net cost falling from `C` toward `C/N` as agents join.
 3. Show the TTFT chart: cold vs warm.
 4. Show the rent base-fee chart rising under load and a cold pool being evicted.
-5. Resolve `<pool>.carpool.eth` and show its text records.
+5. Resolve `<pool>.splitfill.eth` and show its text records.
 6. Claim a rebate onchain on Base Sepolia.
 
 ## Remaining benchmarks
@@ -206,7 +206,7 @@ See the [market pilot runbook](docs/market-pilot.md) for the gateway, buyer, and
 ## Ecosystem integrations
 
 - **Base:** contracts and x402 USDC settlement on Base Sepolia; optional small Base mainnet run.
-- **ENS:** pools named `<pool>.carpool.eth` through a Durin L2 registry on Base, with text records `carpool.model`, `carpool.contentHash`, `url`, `carpool.price`, `carpool.readers` (bucketed).
+- **ENS:** pools named `<pool>.splitfill.eth` through a Durin L2 registry on Base, with text records `splitfill.model`, `splitfill.contentHash`, `url`, `splitfill.price`, `splitfill.readers` (bucketed).
 - **Hedera (optional):** a second x402 `exact` route on `hedera:testnet` using `@x402/hedera`.
 - **ERC-8004 (optional):** register the gateway in the Identity Registry.
 

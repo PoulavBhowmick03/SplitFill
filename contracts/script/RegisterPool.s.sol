@@ -11,7 +11,7 @@ interface RegisterVm {
     function stopBroadcast() external;
 }
 
-contract RegisterCarpoolPool {
+contract RegisterSplitFillPool {
     error WrongChain(uint256 chain);
     error PoolConfigurationMismatch();
     error ClosedEpoch();
@@ -23,13 +23,13 @@ contract RegisterCarpoolPool {
         if (block.chainid != 84532 && block.chainid != 31337) {
             revert WrongChain(block.chainid);
         }
-        PoolRegistry registry = PoolRegistry(VM.envAddress("CARPOOL_REGISTRY"));
-        address operator = VM.envAddress("CARPOOL_OPERATOR_ADDRESS");
+        PoolRegistry registry = PoolRegistry(VM.envAddress("SPLITFILL_REGISTRY"));
+        address operator = VM.envAddress("SPLITFILL_OPERATOR_ADDRESS");
         if (operator != registry.OPERATOR()) revert PoolConfigurationMismatch();
-        poolId = VM.envBytes32("CARPOOL_POOL_ID");
-        bytes32 contentHash = VM.envBytes32("CARPOOL_CONTENT_HASH");
-        string memory uri = VM.envString("CARPOOL_PUBLIC_DOCUMENT_URI");
-        string memory model = VM.envString("CARPOOL_MODEL");
+        poolId = VM.envBytes32("SPLITFILL_POOL_ID");
+        bytes32 contentHash = VM.envBytes32("SPLITFILL_CONTENT_HASH");
+        string memory uri = VM.envString("SPLITFILL_PUBLIC_DOCUMENT_URI");
+        string memory model = VM.envString("SPLITFILL_MODEL");
 
         (bytes32 existingHash, string memory existingUri, string memory existingModel, uint256 epoch, bool active) =
             registry.pools(poolId);

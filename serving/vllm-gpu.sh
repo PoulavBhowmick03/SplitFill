@@ -3,10 +3,10 @@ set -euo pipefail
 
 case ${1:-smoke} in
     smoke)
-        profile=(--served-model-name carpool-smoke --max-model-len 12288)
+        profile=(--served-model-name splitfill-smoke --max-model-len 12288)
         ;;
     accounting)
-        profile=(--served-model-name carpool-a carpool-b --max-model-len 1024 --num-gpu-blocks-override 96)
+        profile=(--served-model-name splitfill-a splitfill-b --max-model-len 1024 --num-gpu-blocks-override 96)
         ;;
     *)
         echo "Usage: bash serving/vllm-gpu.sh [smoke|accounting]" >&2
@@ -22,7 +22,7 @@ events='{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:555
 
 exec docker run --rm --gpus all --ipc=host \
     -p 127.0.0.1:8001:8000 -p 127.0.0.1:5557:5557 \
-    -v carpool-hf-cache:/root/.cache/huggingface \
+    -v splitfill-hf-cache:/root/.cache/huggingface \
     "$image" --model "$model" --revision "$revision" "${profile[@]}" \
     --enable-prefix-caching --enable-prompt-tokens-details --block-size 16 \
     --max-num-seqs 1 --kv-events-config "$events"

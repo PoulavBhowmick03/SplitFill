@@ -1,4 +1,4 @@
-"""Local vLLM simulator for the Carpool development stack."""
+"""Local vLLM simulator for the SplitFill development stack."""
 
 import hashlib
 import threading

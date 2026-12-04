@@ -284,7 +284,7 @@ impl Observer {
         Ok(Self(state, active))
     }
 
-    pub fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.1.store(false, Ordering::Release);
     }
 

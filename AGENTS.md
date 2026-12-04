@@ -4,7 +4,7 @@ This is the single source of truth for coding agents. Codex reads it directly. C
 
 ## Purpose
 
-Carpool is a payment layer for shared KV caches. Agents reading the same public document share one prefill. The n-th reader pays C/n, split among earlier readers, so everyone ends at C/N. A Rust gateway proxies vLLM, charges via x402 USDC on Base, and records reads in a RebateVault contract.
+SplitFill is a payment layer for shared KV caches. Agents reading the same public document share one prefill. The n-th reader pays C/n, split among earlier readers, so everyone ends at C/N. A Rust gateway proxies vLLM, charges via x402 USDC on Base, and records reads in a RebateVault contract.
 
 ## Repo map
 
@@ -36,7 +36,7 @@ The simulator uses 16-token cache blocks, salt scoping, and synthetic KV events.
 
 ## Environment
 
-Never commit secrets. `.env` is gitignored. Only testnet keys in development. Variables: `CARPOOL_CHAIN_ID`, `CARPOOL_RPC_URL`, `CARPOOL_USDC`, `CARPOOL_FACILITATOR_URL`, `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `CARPOOL_OPERATOR_KEY`, `CARPOOL_PAY_TO`, `CARPOOL_VAULT`, `CARPOOL_REGISTRY`, `VLLM_URL`, `VLLM_KV_EVENTS`, `CARPOOL_SALT_SECRET`.
+Never commit secrets. `.env` is gitignored. Only testnet keys in development. Variables: `SPLITFILL_CHAIN_ID`, `SPLITFILL_RPC_URL`, `SPLITFILL_USDC`, `SPLITFILL_FACILITATOR_URL`, `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `SPLITFILL_OPERATOR_KEY`, `SPLITFILL_PAY_TO`, `SPLITFILL_VAULT`, `SPLITFILL_REGISTRY`, `VLLM_URL`, `VLLM_KV_EVENTS`, `SPLITFILL_SALT_SECRET`.
 
 Verified constants:
 - Base Sepolia chain 84532, USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, RPC `https://sepolia.base.org`.
@@ -60,7 +60,7 @@ Verified constants:
 
 Gateway HTTP:
 - `GET /healthz` checks process health.
-- `POST /v1/chat/completions` accepts one non-streaming question. Set `X-Carpool-Pool` or `carpool.pool_id`. Unpaid requests receive an exact x402 v2 quote and a `PAYMENT-REQUIRED` header. Paid requests send `PAYMENT-SIGNATURE` and receive `PAYMENT-RESPONSE`. If `VLLM_KV_EVENTS` is configured, paid receipts include the event observer's pre-dispatch cache status.
+- `POST /v1/chat/completions` accepts one non-streaming question. Set `X-SplitFill-Pool` or `splitfill.pool_id`. Unpaid requests receive an exact x402 v2 quote and a `PAYMENT-REQUIRED` header. Paid requests send `PAYMENT-SIGNATURE` and receive `PAYMENT-RESPONSE`. If `VLLM_KV_EVENTS` is configured, paid receipts include the event observer's pre-dispatch cache status.
 - `GET /v1/pools` and `GET /v1/pools/{id}` return pool metadata with delayed reader buckets. If rent is enabled, they include the delayed rent balance. An exhausted pool returns HTTP 410 for new reads.
 - Market mode adds `GET /v1/pools?model=<model>&content_hash=<hash>` discovery. The authenticated operator uses `POST /v1/operator/pools` on loopback to publish a registered public document and epoch. Market quotes include cache status, a standalone prefix price reference, and an expiry.
 - Facilitated reads can opt into `Prefer: respond-async`. Poll `GET /v1/pools/{id}/operations/{epoch}/{operation}` with the original `PAYMENT-SIGNATURE`. Market operators can inspect pending counts and age at the authenticated loopback `GET /v1/operator/status`.
@@ -106,7 +106,7 @@ vLLM (pin `vllm/vllm-openai:v0.32.0`, minimum 0.30.0): flags `--enable-prefix-ca
 
 ## How to verify changes
 
-- Pricing: `cargo test -p carpool-gateway pricing` and `forge test --match-path test/RebateVault*`.
+- Pricing: `cargo test -p splitfill-gateway pricing` and `forge test --match-path test/RebateVault*`.
 - Payment flow: `just e2e-local` tests Anvil settlement, lost-response recovery, and withdrawals.
 - Accounting: `just e2e-local` compares gateway receipts with on-chain entitlements. Run `just gpu-accounting` against the dedicated vLLM accounting profile for S-07.
 

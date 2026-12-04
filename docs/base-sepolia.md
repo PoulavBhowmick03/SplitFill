@@ -1,6 +1,6 @@
 # Base Sepolia settlement
 
-Carpool uses EIP-3009 exact payments with the public x402.org testnet facilitator. The facilitator transfers Circle USDC to the operator. The settlement bridge then submits a second transaction that records the read and funds any rebate due to the vault.
+SplitFill uses EIP-3009 exact payments with the public x402.org testnet facilitator. The facilitator transfers Circle USDC to the operator. The settlement bridge then submits a second transaction that records the read and funds any rebate due to the vault.
 
 The bridge waits for the token transfer to be visible at the RPC's safe head. It checks the sender, recipient, amount, and authorization nonce. Before it broadcasts the vault transaction, it saves the signed transaction in a local SQLite journal. The gateway checks the vault receipt before it releases a completion.
 
@@ -8,18 +8,18 @@ The bridge waits for the token transfer to be visible at the RPC's safe head. It
 
 | Setting | Value |
 |---|---|
-| `CARPOOL_CHAIN_ID` | `84532` |
-| `CARPOOL_RPC_URL` | `https://sepolia.base.org`, or a Base Sepolia HTTPS RPC |
-| `CARPOOL_USDC` | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
-| `CARPOOL_OPERATOR_ADDRESS`, `CARPOOL_PAY_TO` | The same funded testnet operator address |
-| `CARPOOL_OPERATOR_KEYSTORE`, `CARPOOL_OPERATOR_PASSWORD_FILE` | Private files for the bridge signer |
-| `CARPOOL_SETTLEMENT_JOURNAL`, `CARPOOL_DATABASE` | Durable local paths for the bridge and gateway |
-| `CARPOOL_VAULT`, `CARPOOL_REGISTRY` | Addresses from the completed deployment |
-| `CARPOOL_MODEL`, `CARPOOL_POOL_ID`, `CARPOOL_CONTENT_HASH`, `CARPOOL_PUBLIC_DOCUMENT_URI` | The gateway model and its bundled public document metadata |
-| `CARPOOL_VAULT_ALLOWANCE` | Bounded initial rebate deposit allowance in atomic units. The default is 20 USDC. |
-| `CARPOOL_PREFIX_COST` | Positive amount in atomic USDC units, shared by the gateway and bridge |
-| `CARPOOL_FACILITATOR_URL` | `http://127.0.0.1:8081` |
-| `CARPOOL_PUBLIC_URL`, `CARPOOL_SALT_SECRET`, `VLLM_URL` | The gateway URL, secret salt key, and upstream inference endpoint |
+| `SPLITFILL_CHAIN_ID` | `84532` |
+| `SPLITFILL_RPC_URL` | `https://sepolia.base.org`, or a Base Sepolia HTTPS RPC |
+| `SPLITFILL_USDC` | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
+| `SPLITFILL_OPERATOR_ADDRESS`, `SPLITFILL_PAY_TO` | The same funded testnet operator address |
+| `SPLITFILL_OPERATOR_KEYSTORE`, `SPLITFILL_OPERATOR_PASSWORD_FILE` | Private files for the bridge signer |
+| `SPLITFILL_SETTLEMENT_JOURNAL`, `SPLITFILL_DATABASE` | Durable local paths for the bridge and gateway |
+| `SPLITFILL_VAULT`, `SPLITFILL_REGISTRY` | Addresses from the completed deployment |
+| `SPLITFILL_MODEL`, `SPLITFILL_POOL_ID`, `SPLITFILL_CONTENT_HASH`, `SPLITFILL_PUBLIC_DOCUMENT_URI` | The gateway model and its bundled public document metadata |
+| `SPLITFILL_VAULT_ALLOWANCE` | Bounded initial rebate deposit allowance in atomic units. The default is 20 USDC. |
+| `SPLITFILL_PREFIX_COST` | Positive amount in atomic USDC units, shared by the gateway and bridge |
+| `SPLITFILL_FACILITATOR_URL` | `http://127.0.0.1:8081` |
+| `SPLITFILL_PUBLIC_URL`, `SPLITFILL_SALT_SECRET`, `VLLM_URL` | The gateway URL, secret salt key, and upstream inference endpoint |
 
 Use a testnet operator with Base Sepolia ETH. Readers need Base Sepolia USDC. A reader who claims a rebate also needs test ETH. [Base faucet list](https://docs.base.org/get-started/get-funds) · [Circle USDC addresses](https://developers.circle.com/stablecoins/usdc-contract-addresses)
 
@@ -30,16 +30,16 @@ Run `just e2e-facilitated` from the repository root to rehearse the flow against
 Run the deployment simulation from `contracts/` with the Base Sepolia RPC and operator address.
 
 ```sh
-forge script script/Deploy.s.sol:DeployCarpool \
-  --rpc-url "$CARPOOL_RPC_URL" --sender "$CARPOOL_OPERATOR_ADDRESS"
+forge script script/Deploy.s.sol:DeploySplitFill \
+  --rpc-url "$SPLITFILL_RPC_URL" --sender "$SPLITFILL_OPERATOR_ADDRESS"
 ```
 
 For an authorized testnet deployment, use the funded operator's Foundry keystore account and the explorer key in the environment.
 
 ```sh
-forge script script/Deploy.s.sol:DeployCarpool \
-  --rpc-url "$CARPOOL_RPC_URL" --sender "$CARPOOL_OPERATOR_ADDRESS" \
-  --account "$CARPOOL_FOUNDRY_ACCOUNT" --broadcast --verify --verifier etherscan
+forge script script/Deploy.s.sol:DeploySplitFill \
+  --rpc-url "$SPLITFILL_RPC_URL" --sender "$SPLITFILL_OPERATOR_ADDRESS" \
+  --account "$SPLITFILL_FOUNDRY_ACCOUNT" --broadcast --verify --verifier etherscan
 ```
 
 Read both deployed addresses and receipts from `contracts/broadcast/Deploy.s.sol/84532/run-latest.json` relative to the repository root. Check both contracts on [Base Sepolia Basescan](https://sepolia.basescan.org/). If explorer verification fails after deployment, verify the existing addresses with `forge verify-contract --watch`. [Foundry verification options](https://getfoundry.sh/reference/common/verifier-options)
@@ -47,9 +47,9 @@ Read both deployed addresses and receipts from `contracts/broadcast/Deploy.s.sol
 Set the pool metadata for the bundled fixture in `fixtures/docs/filing.txt`. Compute the content hash from the trimmed UTF-8 document. Compute the pool ID with the [Python SDK](../sdk/python/README.md). Use a public URI for those same bytes.
 
 ```sh
-forge script script/RegisterPool.s.sol:RegisterCarpoolPool \
-  --rpc-url "$CARPOOL_RPC_URL" --sender "$CARPOOL_OPERATOR_ADDRESS" \
-  --account "$CARPOOL_FOUNDRY_ACCOUNT" --broadcast
+forge script script/RegisterPool.s.sol:RegisterSplitFillPool \
+  --rpc-url "$SPLITFILL_RPC_URL" --sender "$SPLITFILL_OPERATOR_ADDRESS" \
+  --account "$SPLITFILL_FOUNDRY_ACCOUNT" --broadcast
 ```
 
 ## Run the split settlement path
@@ -61,7 +61,7 @@ uv run --project sdk/python --locked python -m serving.facilitated_settlement
 ```
 
 ```sh
-cargo run --locked -p carpool-gateway
+cargo run --locked -p splitfill-gateway
 ```
 
 Use the SDK to sign and send one read per funded wallet. If the gateway reports an unknown outcome, keep both journal files and the original signed read. Replay that read after the RPC advances. The bridge reconciles the existing transfer and vault transaction.

@@ -2,16 +2,16 @@
   {
     "model": "mock",
     "document_file": "../docs/filing.txt",
-    "expected": "0xfb16221e0bab076022b563324ebd2c4a1bed15c9508a3e59712a816544f70615"
+    "expected": "0x3036c387f09037687947d5495eaea7822e5955abe3c4bc344b117b82bc977102"
   },
   {
     "model": "café",
-    "document": "\u2003one\r\ntwo\n",
-    "expected": "0x6cf70495e79fa1b5f80ae31dc4e606f5f44160251aaaa65d105277c8d2a2936c"
+    "document": " one\r\ntwo\n",
+    "expected": "0x5312a98e771e4dcc4bcdef6b2ceb98ed203f33aac8b346db3d84d97e65ff06db"
   },
   {
     "model": "mock",
     "document": "\u001cone\u001c",
-    "expected": "0x17ba8533886fef4227aa3226caea362a08b9f9594c327105762d4e66de804593"
+    "expected": "0x86f58d77fa39454ed4090dd5ab9d4fd6fb0007032652e953b24f7817d319f65e"
   }
 ]

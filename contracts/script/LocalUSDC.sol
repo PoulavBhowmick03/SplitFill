@@ -17,7 +17,7 @@ contract LocalUSDC is ERC20, EIP712 {
     error Unauthorized();
     event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce);
 
-    constructor() ERC20("Carpool Test USDC", "tUSDC") EIP712("Carpool Test USDC", "2") {
+    constructor() ERC20("SplitFill Test USDC", "tUSDC") EIP712("SplitFill Test USDC", "2") {
         minter = msg.sender;
     }
 
