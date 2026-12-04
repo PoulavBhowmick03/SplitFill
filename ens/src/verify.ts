@@ -2,6 +2,7 @@ import {
   createPublicClient,
   decodeAbiParameters,
   getAddress,
+  hashTypedData,
   http,
   isAddress,
   isHex,
@@ -26,14 +27,24 @@ const RESOLVER_ABI = parseAbi([
   "function data(bytes32 node, string key) view returns (bytes)",
 ]);
 
+// ENSIP-28 consent message. See https://docs.ens.domains/ensip/28.
+export const CONSENT_DOMAIN_NAME = "ENS Name Owned Accounts";
 export const CONSENT_TYPES = {
-  ENSIP28Consent: [
+  Consent: [
     { name: "node", type: "bytes32" },
+    { name: "accountChainId", type: "uint256" },
     { name: "account", type: "address" },
-    { name: "chainId", type: "uint256" },
-    { name: "expiresAt", type: "uint64" },
+    { name: "expiresAt", type: "uint256" },
   ],
 } as const;
+
+// "valid for at most the two years preceding" expiresAt. 366-day years keep
+// the check from rejecting a proof by a day.
+const MAX_PROOF_SECONDS = 2n * 366n * 86_400n;
+const ERC1271_MAGIC = "0x1626ba7e";
+const ERC1271_ABI = parseAbi([
+  "function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)",
+]);
 
 export type VerifyReason =
   | "expired"
@@ -45,26 +56,32 @@ export type VerifyResult =
   | { verified: true; name: string }
   | { verified: false; reason: VerifyReason };
 
+/** A payer's claim. The proof is read from the name's records, not sent. */
 export type NameClaim = {
   name: string;
   account: string;
-  proof: string;
+  /** Chain the listed account pays from, for example 84532. */
+  accountChainId: number;
 };
 
-export type OwnershipState = "owned" | "not_owned" | "unresolved";
+/** Reads the name's ENS records on the chain the name lives on. */
+export type EnsReader = {
+  hasResolver(node: Hex): Promise<boolean>;
+  /** ENSIP-24 data record. "0x" when absent or unsupported. */
+  data(node: Hex, key: string): Promise<Hex>;
+};
 
-export type OwnershipLookup = (
-  name: string,
-  node: Hex,
-  account: Address,
-  chainId: number,
-) => Promise<OwnershipState>;
-
-type ParsedProof = {
-  chainId: number;
+export type ConsentCheck = {
+  account: Address;
+  accountChainId: number;
+  node: Hex;
+  ensChainId: number;
   expiresAt: bigint;
   signature: Hex;
 };
+
+/** Validates a consent signature on the account's own chain. */
+export type SignatureVerifier = (check: ConsentCheck) => Promise<boolean>;
 
 export function dnsEncode(name: string): Hex {
   const cleaned = name.trim().replace(/\.$/, "");
@@ -118,201 +135,187 @@ export function encodeErc7930Address(
   ]).toString("hex")}`;
 }
 
-function parseProof(raw: string, defaultChainId: number): ParsedProof | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-  if (isHex(trimmed)) {
-    try {
-      const [expiresAt, signature] = decodeAbiParameters(
-        parseAbiParameters("uint64 expiresAt, bytes signature"),
-        trimmed,
-      );
-      if (!isHex(signature)) {
-        return null;
-      }
-      return { chainId: defaultChainId, expiresAt, signature };
-    } catch {
-      return null;
-    }
-  }
-
-  let jsonText = trimmed;
-  if (!trimmed.startsWith("{")) {
-    try {
-      jsonText = Buffer.from(trimmed, "base64").toString("utf8");
-    } catch {
-      return null;
-    }
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null) {
-    return null;
-  }
-  const record = parsed as Record<string, unknown>;
-  const chainId = record.chainId;
-  const expiresAt = record.expiresAt;
-  const signature = record.signature;
-  if (
-    typeof chainId !== "number" ||
-    !Number.isInteger(chainId) ||
-    chainId <= 0 ||
-    (typeof expiresAt !== "number" && typeof expiresAt !== "string") ||
-    typeof signature !== "string" ||
-    !isHex(signature)
-  ) {
-    return null;
-  }
-  try {
-    const expiry = BigInt(expiresAt);
-    if (expiry <= 0n) {
-      return null;
-    }
-    return { chainId, expiresAt: expiry, signature };
-  } catch {
-    return null;
-  }
+export function consentTypedData(check: Omit<ConsentCheck, "signature">) {
+  return {
+    domain: {
+      name: CONSENT_DOMAIN_NAME,
+      version: "1",
+      chainId: check.ensChainId,
+    },
+    types: CONSENT_TYPES,
+    primaryType: "Consent",
+    message: {
+      node: check.node,
+      accountChainId: BigInt(check.accountChainId),
+      account: check.account,
+      expiresAt: check.expiresAt,
+    },
+  } as const;
 }
 
-export function createRpcOwnershipLookup(
+export function createRpcEnsReader(
   rpcUrl: string,
   options?: { chainId?: number; registryAddress?: Address },
-): OwnershipLookup {
+): EnsReader {
   const chain = options?.chainId === sepolia.id ? sepolia : mainnet;
   const registry = options?.registryAddress ?? DEFAULT_ENS_REGISTRY;
   const client = createPublicClient({ chain, transport: http(rpcUrl) });
-
-  return async (
-    _name: string,
-    node: Hex,
-    account: Address,
-    chainId: number,
-  ): Promise<OwnershipState> => {
-    const resolver = await client.readContract({
+  const resolverOf = (node: Hex) =>
+    client.readContract({
       address: registry,
       abi: REGISTRY_ABI,
       functionName: "resolver",
       args: [node],
     });
-    if (resolver.toLowerCase() === ZERO_ADDRESS) {
-      return "unresolved";
-    }
-
-    let resolvedAddr: Address = ZERO_ADDRESS;
-    try {
-      resolvedAddr = await client.readContract({
-        address: resolver,
-        abi: RESOLVER_ABI,
-        functionName: "addr",
-        args: [node],
-      });
-    } catch {
-      resolvedAddr = ZERO_ADDRESS;
-    }
-    if (resolvedAddr.toLowerCase() === account.toLowerCase()) {
-      return "owned";
-    }
-
-    const chainKey = encodeErc7930Chain(chainId);
-    const keyedByAccount = `accounts[${chainKey}][${account.toLowerCase()}]`;
-    const keyedByIndex = `account[${chainKey}][0]`;
-    for (const key of [keyedByAccount, keyedByIndex]) {
+  return {
+    async hasResolver(node) {
+      return (await resolverOf(node)).toLowerCase() !== ZERO_ADDRESS;
+    },
+    async data(node, key) {
+      const resolver = await resolverOf(node);
+      if (resolver.toLowerCase() === ZERO_ADDRESS) {
+        return "0x";
+      }
       try {
-        const value = await client.readContract({
+        return await client.readContract({
           address: resolver,
           abi: RESOLVER_ABI,
           functionName: "data",
           args: [node, key],
         });
-        if (value && value !== "0x") {
-          if (key === keyedByAccount) {
-            return "owned";
-          }
-          if (
-            value.length === 42 &&
-            value.toLowerCase() === account.toLowerCase()
-          ) {
-            return "owned";
-          }
-        }
       } catch {
-        // Resolver may not implement ENSIP-24 data().
+        // The resolver may not implement ENSIP-24.
+        return "0x";
+      }
+    },
+  };
+}
+
+/**
+ * ENSIP-28 order: an account with code is validated with ERC-1271, any other
+ * account with ecrecover. Without an RPC for the account's chain only
+ * externally owned accounts can be verified.
+ */
+export function createSignatureVerifier(
+  rpcUrls: Record<number, string> = {},
+): SignatureVerifier {
+  return async (check) => {
+    const typed = consentTypedData(check);
+    const rpc = rpcUrls[check.accountChainId];
+    if (rpc) {
+      const client = createPublicClient({ transport: http(rpc) });
+      const code = await client.getCode({ address: check.account });
+      if (code && code !== "0x") {
+        try {
+          const result = await client.readContract({
+            address: check.account,
+            abi: ERC1271_ABI,
+            functionName: "isValidSignature",
+            args: [hashTypedData(typed), check.signature],
+          });
+          return result.toLowerCase() === ERC1271_MAGIC;
+        } catch {
+          return false;
+        }
       }
     }
-
-    return resolvedAddr.toLowerCase() === ZERO_ADDRESS
-      ? "unresolved"
-      : "not_owned";
+    try {
+      return await verifyTypedData({
+        address: check.account,
+        ...typed,
+        signature: check.signature,
+      });
+    } catch {
+      return false;
+    }
   };
+}
+
+function listedAccounts(value: Hex): Address[] {
+  const bytes = (value.length - 2) / 2;
+  if (bytes === 0 || bytes % 32 !== 0) {
+    return [];
+  }
+  const out: Address[] = [];
+  for (let i = 0; i < bytes / 32; i++) {
+    const word = value.slice(2 + i * 64, 2 + (i + 1) * 64);
+    if (/^0{24}[0-9a-fA-F]{40}$/.test(word)) {
+      out.push(getAddress(`0x${word.slice(24)}`));
+    }
+  }
+  return out;
 }
 
 export async function verifyClaim(
   claim: NameClaim,
   options: {
-    lookupOwnership: OwnershipLookup;
+    reader: EnsReader;
+    verifySignature: SignatureVerifier;
+    ensChainId: number;
     nowSeconds?: () => number;
-    defaultChainId?: number;
   },
 ): Promise<VerifyResult> {
   const name = claim.name.trim().toLowerCase();
-  if (!name || !name.includes(".") || !isAddress(claim.account)) {
-    return { verified: false, reason: "bad_signature" };
-  }
-  const account = getAddress(claim.account);
-  const parsed = parseProof(claim.proof, options.defaultChainId ?? mainnet.id);
-  if (!parsed) {
-    return { verified: false, reason: "bad_signature" };
-  }
-
-  const now = BigInt(options.nowSeconds ? options.nowSeconds() : Math.floor(Date.now() / 1000));
-  if (parsed.expiresAt <= now) {
-    return { verified: false, reason: "expired" };
-  }
-
-  const node = namehash(name);
-  let validSig = false;
-  try {
-    validSig = await verifyTypedData({
-      address: account,
-      domain: {
-        name: "SplitFill ENS Consent",
-        version: "1",
-        chainId: parsed.chainId,
-      },
-      types: CONSENT_TYPES,
-      primaryType: "ENSIP28Consent",
-      message: {
-        node,
-        account,
-        chainId: BigInt(parsed.chainId),
-        expiresAt: parsed.expiresAt,
-      },
-      signature: parsed.signature,
-    });
-  } catch {
-    validSig = false;
-  }
-  if (!validSig) {
-    return { verified: false, reason: "bad_signature" };
-  }
-
-  const ownership = await options.lookupOwnership(
-    name,
-    node,
-    account,
-    parsed.chainId,
-  );
-  if (ownership === "unresolved") {
-    return { verified: false, reason: "unresolved" };
-  }
-  if (ownership === "not_owned") {
+  if (
+    !name ||
+    !name.includes(".") ||
+    !isAddress(claim.account) ||
+    !Number.isInteger(claim.accountChainId) ||
+    claim.accountChainId <= 0
+  ) {
     return { verified: false, reason: "not_owned" };
   }
-  return { verified: true, name };
+  const account = getAddress(claim.account);
+  const node = namehash(name);
+  if (!(await options.reader.hasResolver(node))) {
+    return { verified: false, reason: "unresolved" };
+  }
+
+  const chain = claim.accountChainId;
+  const listing = await options.reader.data(node, `accounts[${chain}]`);
+  if (!listedAccounts(listing).some((listed) => listed === account)) {
+    return { verified: false, reason: "not_owned" };
+  }
+
+  const record = await options.reader.data(
+    node,
+    `accounts[${chain}][${account.toLowerCase()}]`,
+  );
+  if (!isHex(record) || record === "0x") {
+    return { verified: false, reason: "not_owned" };
+  }
+  let expiresAt: bigint;
+  let signature: Hex;
+  try {
+    [expiresAt, signature] = decodeAbiParameters(
+      parseAbiParameters("uint256 expiresAt, bytes signature"),
+      record,
+    );
+  } catch {
+    return { verified: false, reason: "bad_signature" };
+  }
+  if (expiresAt === 0n || signature === "0x") {
+    return { verified: false, reason: "bad_signature" };
+  }
+  const now = BigInt(
+    options.nowSeconds ? options.nowSeconds() : Math.floor(Date.now() / 1000),
+  );
+  if (now >= expiresAt) {
+    return { verified: false, reason: "expired" };
+  }
+  if (expiresAt > now + MAX_PROOF_SECONDS) {
+    return { verified: false, reason: "bad_signature" };
+  }
+
+  const valid = await options.verifySignature({
+    account,
+    accountChainId: chain,
+    node,
+    ensChainId: options.ensChainId,
+    expiresAt,
+    signature,
+  });
+  return valid
+    ? { verified: true, name }
+    : { verified: false, reason: "bad_signature" };
 }

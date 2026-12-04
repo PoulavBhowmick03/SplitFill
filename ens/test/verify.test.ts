@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { encodeAbiParameters, namehash, parseAbiParameters } from "viem";
+import {
+  encodeAbiParameters,
+  hashDomain,
+  keccak256,
+  namehash,
+  toHex,
+  type Address,
+  type Hex,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   buildAgentOwnedAccountCalls,
@@ -8,11 +17,12 @@ import {
 } from "../src/provision.ts";
 import { createVerifierServer } from "../src/server.ts";
 import {
-  CONSENT_TYPES,
+  consentTypedData,
+  createSignatureVerifier,
   dnsEncode,
   encodeErc7930Address,
   verifyClaim,
-  type OwnershipState,
+  type EnsReader,
 } from "../src/verify.ts";
 
 const OWNER = privateKeyToAccount(
@@ -23,148 +33,196 @@ const OTHER = privateKeyToAccount(
 );
 
 const NAME = "reader-1.splitfill.eth";
-const CHAIN_ID = 1;
+const NODE = namehash(NAME);
+const ENS_CHAIN = 11155111; // Sepolia
+const PAY_CHAIN = 84532; // Base Sepolia
 const NOW = 1_800_000_000;
 
-async function makeProof(
-  signer: typeof OWNER,
-  expiresAt: number,
-  name = NAME,
-  chainId = CHAIN_ID,
-): Promise<string> {
-  const signature = await signer.signTypedData({
-    domain: {
-      name: "SplitFill ENS Consent",
-      version: "1",
-      chainId,
-    },
-    types: CONSENT_TYPES,
-    primaryType: "ENSIP28Consent",
-    message: {
-      node: namehash(name),
-      account: signer.address,
-      chainId: BigInt(chainId),
-      expiresAt: BigInt(expiresAt),
-    },
-  });
-  return JSON.stringify({ chainId, expiresAt, signature });
+type Records = Map<string, Hex>;
+
+function reader(records: Records, resolver = true): EnsReader {
+  return {
+    hasResolver: async () => resolver,
+    data: async (_node, key) => records.get(key) ?? "0x",
+  };
 }
 
-test("verifies valid EIP-712 consent for owned name (mainnet default and sepolia)", async () => {
-  const proof = await makeProof(OWNER, NOW + 300);
-  const result = await verifyClaim(
-    { name: NAME, account: OWNER.address, proof },
-    {
-      nowSeconds: () => NOW,
-      lookupOwnership: async () => "owned",
-    },
-  );
-  assert.deepEqual(result, { verified: true, name: NAME });
-
-  const sepoliaProof = await makeProof(OWNER, NOW + 300, NAME, 11155111);
-  const sepoliaResult = await verifyClaim(
-    { name: NAME, account: OWNER.address, proof: sepoliaProof },
-    {
-      nowSeconds: () => NOW,
-      lookupOwnership: async () => "owned",
-    },
-  );
-  assert.deepEqual(sepoliaResult, { verified: true, name: NAME });
-});
-
-test("verifies ABI-encoded ENSIP-28 consent proof using default mainnet chainId", async () => {
-  const expiresAt = NOW + 300;
-  const signature = await OWNER.signTypedData({
-    domain: {
-      name: "SplitFill ENS Consent",
-      version: "1",
-      chainId: CHAIN_ID,
-    },
-    types: CONSENT_TYPES,
-    primaryType: "ENSIP28Consent",
-    message: {
-      node: namehash(NAME),
-      account: OWNER.address,
-      chainId: BigInt(CHAIN_ID),
+async function consent(
+  signer: typeof OWNER,
+  expiresAt: number,
+  overrides: { ensChainId?: number; node?: Hex } = {},
+): Promise<Hex> {
+  return signer.signTypedData(
+    consentTypedData({
+      account: signer.address,
+      accountChainId: PAY_CHAIN,
+      node: overrides.node ?? NODE,
+      ensChainId: overrides.ensChainId ?? ENS_CHAIN,
       expiresAt: BigInt(expiresAt),
-    },
-  });
-  const encoded = encodeAbiParameters(
-    parseAbiParameters("uint64 expiresAt, bytes signature"),
-    [BigInt(expiresAt), signature],
+    }),
   );
-  const result = await verifyClaim(
-    { name: NAME, account: OWNER.address, proof: encoded },
+}
+
+/** Records as the spec describes them: a listing and one proof per account. */
+async function records(
+  signer: typeof OWNER,
+  expiresAt: number,
+  listed: Address[] = [signer.address],
+  proofSigner = signer,
+): Promise<Records> {
+  const key = `accounts[${PAY_CHAIN}]`;
+  const out: Records = new Map();
+  out.set(
+    key,
+    `0x${listed.map((a) => a.slice(2).toLowerCase().padStart(64, "0")).join("")}`,
+  );
+  out.set(
+    `${key}[${signer.address.toLowerCase()}]`,
+    encodeAbiParameters(
+      [{ type: "uint256" }, { type: "bytes" }],
+      [BigInt(expiresAt), await consent(proofSigner, expiresAt)],
+    ),
+  );
+  return out;
+}
+
+function run(recs: Records, account: Address = OWNER.address, resolver = true) {
+  return verifyClaim(
+    { name: NAME, account, accountChainId: PAY_CHAIN },
     {
+      reader: reader(recs, resolver),
+      verifySignature: createSignatureVerifier(),
+      ensChainId: ENS_CHAIN,
       nowSeconds: () => NOW,
-      lookupOwnership: async () => "owned",
     },
   );
-  assert.deepEqual(result, { verified: true, name: NAME });
-});
+}
 
-test("rejects expired, bad signature, not_owned, and unresolved claims", async () => {
-  const expiredProof = await makeProof(OWNER, NOW - 1);
-  assert.deepEqual(
-    await verifyClaim(
-      { name: NAME, account: OWNER.address, proof: expiredProof },
-      { nowSeconds: () => NOW, lookupOwnership: async () => "owned" },
-    ),
-    { verified: false, reason: "expired" },
-  );
-
-  const validProof = await makeProof(OTHER, NOW + 300);
-  assert.deepEqual(
-    await verifyClaim(
-      { name: NAME, account: OWNER.address, proof: validProof },
-      { nowSeconds: () => NOW, lookupOwnership: async () => "owned" },
-    ),
-    { verified: false, reason: "bad_signature" },
-  );
-
-  const ownerProof = await makeProof(OWNER, NOW + 300);
-  for (const state of ["not_owned", "unresolved"] satisfies OwnershipState[]) {
-    assert.deepEqual(
-      await verifyClaim(
-        { name: NAME, account: OWNER.address, proof: ownerProof },
-        { nowSeconds: () => NOW, lookupOwnership: async () => state },
+test("matches the constants published in ENSIP-28", () => {
+  assert.equal(
+    keccak256(
+      toHex(
+        "Consent(bytes32 node,uint256 accountChainId,address account,uint256 expiresAt)",
       ),
-      { verified: false, reason: state },
-    );
-  }
+    ),
+    "0x8dff32c14409d396587044aa7663b77f60b1d374ec13710f3f0acdc3a810a94d",
+  );
+  const separator = (chainId: number) =>
+    hashDomain({
+      domain: { name: "ENS Name Owned Accounts", version: "1", chainId: BigInt(chainId) },
+      types: {
+        EIP712Domain: [
+          { name: "name", type: "string" },
+          { name: "version", type: "string" },
+          { name: "chainId", type: "uint256" },
+        ],
+      },
+    });
+  assert.equal(
+    separator(1),
+    "0xefbd5fd6831eeaf1b039217878898cb25c5afb12a1789321e1e4b870d56bdab0",
+  );
+  assert.equal(
+    separator(11155111),
+    "0x0e8de794261382cbb6e04b05bebc36d7e32e3461ee7f992d81fb7236a1419cd6",
+  );
 });
 
-test("HTTP /verify returns 200 for verified and invalid claims", async () => {
-  const server = createVerifierServer(async () => "owned");
+test("verifies a listed account with a valid onchain consent", async () => {
+  assert.deepEqual(await run(await records(OWNER, NOW + 300)), {
+    verified: true,
+    name: NAME,
+  });
+});
+
+test("rejects every way the consent can be wrong", async () => {
+  const reason = async (recs: Records, account?: Address, resolver = true) =>
+    (await run(recs, account, resolver)) as { verified: false; reason: string };
+
+  assert.equal((await reason(await records(OWNER, NOW - 1))).reason, "expired");
+  assert.equal((await reason(await records(OWNER, NOW))).reason, "expired");
+  assert.equal(
+    (await reason(await records(OWNER, NOW + 3 * 366 * 86_400))).reason,
+    "bad_signature",
+  );
+  // Signed by another key.
+  assert.equal(
+    (await reason(await records(OWNER, NOW + 300, [OWNER.address], OTHER))).reason,
+    "bad_signature",
+  );
+  // Listed but no proof record.
+  const noProof = await records(OWNER, NOW + 300);
+  noProof.delete(`accounts[${PAY_CHAIN}][${OWNER.address.toLowerCase()}]`);
+  assert.equal((await reason(noProof)).reason, "not_owned");
+  // Proof exists but the name does not list the account.
+  assert.equal(
+    (await reason(await records(OWNER, NOW + 300, [OTHER.address]))).reason,
+    "not_owned",
+  );
+  // The name resolving to the account is not consent.
+  assert.equal((await reason(new Map())).reason, "not_owned");
+  assert.equal(
+    (await reason(await records(OWNER, NOW + 300), undefined, false)).reason,
+    "unresolved",
+  );
+});
+
+test("a proof does not carry to another name or ENS deployment", async () => {
+  const otherName = await records(OWNER, NOW + 300);
+  const key = `accounts[${PAY_CHAIN}][${OWNER.address.toLowerCase()}]`;
+  otherName.set(
+    key,
+    encodeAbiParameters(
+      [{ type: "uint256" }, { type: "bytes" }],
+      [
+        BigInt(NOW + 300),
+        await consent(OWNER, NOW + 300, { node: namehash("other.splitfill.eth") }),
+      ],
+    ),
+  );
+  assert.equal(((await run(otherName)) as { reason: string }).reason, "bad_signature");
+
+  const mainnetProof = await records(OWNER, NOW + 300);
+  mainnetProof.set(
+    key,
+    encodeAbiParameters(
+      [{ type: "uint256" }, { type: "bytes" }],
+      [BigInt(NOW + 300), await consent(OWNER, NOW + 300, { ensChainId: 1 })],
+    ),
+  );
+  assert.equal(((await run(mainnetProof)) as { reason: string }).reason, "bad_signature");
+});
+
+test("HTTP /verify returns 200 for verified and rejected claims", async () => {
+  const future = Math.floor(Date.now() / 1000) + 300;
+  const recs = await records(OWNER, future);
+  const server = createVerifierServer(
+    reader(recs),
+    createSignatureVerifier(),
+    ENS_CHAIN,
+  );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const address = server.address();
     assert(address && typeof address === "object");
     const base = `http://127.0.0.1:${address.port}`;
+    assert.equal((await fetch(`${base}/healthz`)).status, 204);
 
-    const health = await fetch(`${base}/healthz`);
-    assert.equal(health.status, 204);
+    const post = (body: unknown) =>
+      fetch(`${base}/verify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const ok = await post({ name: NAME, account: OWNER.address, accountChainId: PAY_CHAIN });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { verified: true, name: NAME });
 
-    const future = Math.floor(Date.now() / 1000) + 300;
-    const proof = await makeProof(OWNER, future);
-    const okRes = await fetch(`${base}/verify`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: NAME, account: OWNER.address, proof }),
-    });
-    assert.equal(okRes.status, 200);
-    assert.deepEqual(await okRes.json(), { verified: true, name: NAME });
+    const stranger = await post({ name: NAME, account: OTHER.address, accountChainId: PAY_CHAIN });
+    assert.equal(stranger.status, 200);
+    assert.deepEqual(await stranger.json(), { verified: false, reason: "not_owned" });
 
-    const badRes = await fetch(`${base}/verify`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: NAME, account: OWNER.address, proof: "bad" }),
-    });
-    assert.equal(badRes.status, 200);
-    assert.deepEqual(await badRes.json(), {
-      verified: false,
-      reason: "bad_signature",
-    });
+    assert.equal((await post({ name: NAME, account: OWNER.address })).status, 400);
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve())),
@@ -180,7 +238,7 @@ test("dnsEncode and ERC-7930 encoding match spec", () => {
   );
 });
 
-test("provision builders emit calldata for ENSIP-24/26/28/31 records", () => {
+test("provision builders emit calldata for gateway and ENSIP-28 records", async () => {
   const gatewayCalls = buildGatewayRecordCalls({
     name: "gateway.splitfill.eth",
     resolver: OWNER.address,
@@ -197,8 +255,49 @@ test("provision builders emit calldata for ENSIP-24/26/28/31 records", () => {
     name: NAME,
     resolver: OWNER.address,
     account: OTHER.address,
-    chainId: 84532,
+    accountChainId: PAY_CHAIN,
+    expiresAt: BigInt(NOW + 300),
+    signature: await consent(OTHER, NOW + 300),
   });
   assert.equal(agentCalls.length, 2);
-  assert.ok(agentCalls[1].label.includes("account[0x0001000003014a3400][0]"));
+  assert.ok(agentCalls[0].label.endsWith(`accounts[${PAY_CHAIN}])`));
+  assert.ok(
+    agentCalls[1].label.includes(
+      `accounts[${PAY_CHAIN}][${OTHER.address.toLowerCase()}]`,
+    ),
+  );
+});
+
+test("verifies the consent signed by the Python SDK (shared fixture)", async () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL("../../fixtures/ens/consent.json", import.meta.url), "utf8"),
+  );
+  const listing = `accounts[${fixture.accountChainId}]`;
+  const recs: Records = new Map([
+    [
+      listing,
+      `0x${fixture.account.slice(2).toLowerCase().padStart(64, "0")}` as Hex,
+    ],
+    [fixture.recordKey, fixture.recordValue as Hex],
+  ]);
+  const claim = {
+    name: fixture.name,
+    account: fixture.account,
+    accountChainId: fixture.accountChainId,
+  };
+  const options = {
+    reader: reader(recs),
+    verifySignature: createSignatureVerifier(),
+    ensChainId: fixture.ensChainId,
+    nowSeconds: () => fixture.now,
+  };
+  assert.deepEqual(await verifyClaim(claim, options), {
+    verified: true,
+    name: fixture.name,
+  });
+  // The same record read against another ENS deployment must fail.
+  assert.deepEqual(await verifyClaim(claim, { ...options, ensChainId: 1 }), {
+    verified: false,
+    reason: "bad_signature",
+  });
 });

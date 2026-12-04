@@ -1,4 +1,5 @@
 import {
+  encodeAbiParameters,
   encodeFunctionData,
   getAddress,
   namehash,
@@ -6,7 +7,7 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import { dnsEncode, encodeErc7930Address, encodeErc7930Chain } from "./verify.ts";
+import { dnsEncode, encodeErc7930Address } from "./verify.ts";
 
 const SETTER_ABI = parseAbi([
   "function setAddr(bytes32 node, address a)",
@@ -28,7 +29,11 @@ export type AgentAccountSpec = {
   name: string;
   resolver: Address;
   account: Address;
-  chainId: number;
+  /** Chain the account pays from. */
+  accountChainId: number;
+  /** The account's own signed ENSIP-28 consent for this name. */
+  expiresAt: bigint;
+  signature: Hex;
 };
 
 export type CallSpec = {
@@ -98,35 +103,39 @@ export function buildGatewayRecordCalls(spec: GatewayRecordSpec): CallSpec[] {
   return calls;
 }
 
+/**
+ * Lists one owned account under the name and stores its consent proof, as
+ * ENSIP-28 describes. `accounts[<chainId>]` is overwritten, so a name with
+ * several accounts needs one combined listing.
+ */
 export function buildAgentOwnedAccountCalls(spec: AgentAccountSpec): CallSpec[] {
   const normalized = spec.name.trim().toLowerCase();
   const node = namehash(normalized);
   const dnsName = dnsEncode(normalized);
   const resolver = getAddress(spec.resolver);
   const account = getAddress(spec.account);
-  const chainKey = encodeErc7930Chain(spec.chainId);
+  const listingKey = `accounts[${spec.accountChainId}]`;
+  const proofKey = `${listingKey}[${account.toLowerCase()}]`;
+  const setData = (key: string, value: Hex): CallSpec => ({
+    to: resolver,
+    label: `setData(${normalized}, ${key})`,
+    dnsName,
+    data: encodeFunctionData({
+      abi: SETTER_ABI,
+      functionName: "setData",
+      args: [node, key, value],
+    }),
+  });
 
   return [
-    {
-      to: resolver,
-      label: `setAddr(${normalized})`,
-      dnsName,
-      data: encodeFunctionData({
-        abi: SETTER_ABI,
-        functionName: "setAddr",
-        args: [node, account],
-      }),
-    },
-    {
-      to: resolver,
-      label: `setData(${normalized}, account[${chainKey}][0])`,
-      dnsName,
-      data: encodeFunctionData({
-        abi: SETTER_ABI,
-        functionName: "setData",
-        args: [node, `account[${chainKey}][0]`, account],
-      }),
-    },
+    setData(listingKey, encodeAbiParameters([{ type: "address" }], [account])),
+    setData(
+      proofKey,
+      encodeAbiParameters(
+        [{ type: "uint256" }, { type: "bytes" }],
+        [spec.expiresAt, spec.signature],
+      ),
+    ),
   ];
 }
 
@@ -154,10 +163,11 @@ function main(): void {
     return;
   }
   if (mode === "agent") {
-    const [, , , name, resolver, account, chainId] = process.argv;
-    if (!name || !resolver || !account || !chainId) {
+    const [, , , name, resolver, account, chainId, expiresAt, signature] =
+      process.argv;
+    if (!name || !resolver || !account || !chainId || !expiresAt || !signature) {
       console.error(
-        "usage: provision.ts agent <name> <resolver> <account> <chainId>",
+        "usage: provision.ts agent <name> <resolver> <account> <accountChainId> <expiresAt> <signature>",
       );
       process.exit(2);
     }
@@ -165,7 +175,9 @@ function main(): void {
       name,
       resolver: resolver as Address,
       account: account as Address,
-      chainId: Number(chainId),
+      accountChainId: Number(chainId),
+      expiresAt: BigInt(expiresAt),
+      signature: signature as Hex,
     });
     console.log(JSON.stringify(calls, null, 2));
     return;

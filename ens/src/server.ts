@@ -1,11 +1,13 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { isAddress, type Address } from "viem";
 import {
-  createRpcOwnershipLookup,
+  createRpcEnsReader,
+  createSignatureVerifier,
   DEFAULT_ENS_REGISTRY,
   verifyClaim,
+  type EnsReader,
   type NameClaim,
-  type OwnershipLookup,
+  type SignatureVerifier,
 } from "./verify.ts";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -46,7 +48,11 @@ function writeJson(
   res.end(JSON.stringify(body));
 }
 
-export function createVerifierServer(lookupOwnership: OwnershipLookup, defaultChainId = 1) {
+export function createVerifierServer(
+  reader: EnsReader,
+  verifySignature: SignatureVerifier,
+  ensChainId = 1,
+) {
   return http.createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/healthz") {
       res.writeHead(204);
@@ -69,20 +75,24 @@ export function createVerifierServer(lookupOwnership: OwnershipLookup, defaultCh
       if (
         typeof record.name !== "string" ||
         typeof record.account !== "string" ||
-        typeof record.proof !== "string"
+        typeof record.accountChainId !== "number" ||
+        !Number.isInteger(record.accountChainId)
       ) {
-        writeJson(res, 400, { error: "missing name, account, or proof" });
+        writeJson(res, 400, {
+          error: "expected name, account, and integer accountChainId",
+        });
         return;
       }
       const claim: NameClaim = {
         name: record.name,
         account: record.account,
-        proof: record.proof,
+        accountChainId: record.accountChainId,
       };
       try {
         const outcome = await verifyClaim(claim, {
-          lookupOwnership,
-          defaultChainId,
+          reader,
+          verifySignature,
+          ensChainId,
         });
         writeJson(res, 200, outcome);
       } catch {
@@ -110,11 +120,24 @@ function main(): void {
     registry = registryRaw;
   }
   const port = Number(process.env.ENS_VERIFIER_PORT ?? "8083");
-  const lookup = createRpcOwnershipLookup(rpcUrl, {
+  const reader = createRpcEnsReader(rpcUrl, {
     chainId,
     registryAddress: registry,
   });
-  const server = createVerifierServer(lookup, chainId);
+  // Optional RPCs for the chains payers use, so contract accounts verify via
+  // ERC-1271. Example: SPLITFILL_ACCOUNT_RPC_URL_84532.
+  const accountRpcs: Record<number, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    const match = /^SPLITFILL_ACCOUNT_RPC_URL_(\d+)$/.exec(key);
+    if (match && value) {
+      accountRpcs[Number(match[1])] = value;
+    }
+  }
+  const server = createVerifierServer(
+    reader,
+    createSignatureVerifier(accountRpcs),
+    chainId,
+  );
   server.listen(port, "127.0.0.1", () => {
     console.log(`splitfill-ens verifier listening on http://127.0.0.1:${port}`);
   });
