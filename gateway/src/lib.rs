@@ -959,24 +959,23 @@ async fn chat(
         ));
     }
 
+    let account_chain_id = config
+        .network
+        .strip_prefix("eip155:")
+        .and_then(|chain| chain.parse::<u64>().ok())
+        .unwrap_or_default();
     let verified_name = if let Some(claimed_name) = headers
         .get("x-splitfill-name")
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|name| !name.is_empty() && name.len() <= 253)
     {
-        let proof = headers
-            .get("x-splitfill-name-proof")
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| value.len() <= 4096)
-            .unwrap_or_default()
-            .to_owned();
         match app
             .identity
             .verify(&identity::NameClaim {
                 name: claimed_name.to_owned(),
                 account: payment.payer.clone(),
-                proof,
+                account_chain_id,
             })
             .await
         {

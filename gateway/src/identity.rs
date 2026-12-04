@@ -17,8 +17,9 @@ pub struct NameClaim {
     pub name: String,
     /// Payer wallet, `0x` plus 40 hex digits.
     pub account: String,
-    /// Opaque ENSIP-28 consent proof, passed through to the verifier.
-    pub proof: String,
+    /// Chain the payer pays from, for example 84532. The verifier reads the
+    /// name's ENSIP-28 listing and consent for this chain from ENS itself.
+    pub account_chain_id: u64,
 }
 
 #[derive(Debug, Error)]
@@ -57,7 +58,8 @@ pub struct HttpIdentity {
 struct VerifyRequest<'a> {
     name: &'a str,
     account: &'a str,
-    proof: &'a str,
+    #[serde(rename = "accountChainId")]
+    account_chain_id: u64,
 }
 
 #[derive(Deserialize)]
@@ -91,7 +93,7 @@ impl AgentIdentity for HttpIdentity {
                 .json(&VerifyRequest {
                     name: &claim.name,
                     account: &claim.account,
-                    proof: &claim.proof,
+                    account_chain_id: claim.account_chain_id,
                 })
                 .send()
                 .await
@@ -127,7 +129,7 @@ mod tests {
         let claim = NameClaim {
             name: "reader-1.splitfill.eth".into(),
             account: format!("0x{}", "11".repeat(20)),
-            proof: String::new(),
+            account_chain_id: 84532,
         };
         let verifier: &dyn AgentIdentity = &NoIdentity;
         assert_eq!(verifier.verify(&claim).await.unwrap(), None);
@@ -138,6 +140,12 @@ mod tests {
         let app = Router::new().route(
             "/verify",
             post(|Json(body): Json<serde_json::Value>| async move {
+                if body["accountChainId"] != 84532 || body.get("proof").is_some() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": "unexpected wire shape"})),
+                    );
+                }
                 match body["name"].as_str() {
                     Some("good.splitfill.eth") => (
                         StatusCode::OK,
@@ -167,7 +175,7 @@ mod tests {
                 .verify(&NameClaim {
                     name: "good.splitfill.eth".into(),
                     account: account.clone(),
-                    proof: "p".into(),
+                    account_chain_id: 84532,
                 })
                 .await
                 .unwrap(),
@@ -178,7 +186,7 @@ mod tests {
                 .verify(&NameClaim {
                     name: "bad.splitfill.eth".into(),
                     account: account.clone(),
-                    proof: "p".into(),
+                    account_chain_id: 84532,
                 })
                 .await
                 .unwrap(),
@@ -189,7 +197,7 @@ mod tests {
                 .verify(&NameClaim {
                     name: "err.splitfill.eth".into(),
                     account,
-                    proof: "p".into(),
+                    account_chain_id: 84532,
                 })
                 .await,
             Err(IdentityError::Unavailable(_))

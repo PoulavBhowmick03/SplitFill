@@ -16,14 +16,29 @@ Rust never links ENS code. Both modes sit behind two functions.
 
 `gateway::identity::AgentIdentity::verify(&NameClaim) -> Result<Option<String>, IdentityError>`
 
+The payer sends only the `X-SplitFill-Name` header. The consent proof is not sent. It lives onchain, as [ENSIP-28](https://docs.ens.domains/ensip/28) defines it. The gateway takes the account from the verified x402 payment and the account chain from its configured network.
+
 - `NoIdentity`: always `Ok(None)`.
 - `HttpIdentity` calls the `ens/` TypeScript service when `SPLITFILL_ENS_VERIFIER_URL` is configured:
 
 ```
 POST /verify
-{ "name": "reader-1.splitfill.eth", "account": "0x...", "proof": "<JSON or ABI-encoded ENSIP-28 consent>" }
+{ "name": "reader-1.splitfill.eth", "account": "0x...", "accountChainId": 84532 }
 200 { "verified": true, "name": "reader-1.splitfill.eth" }
 200 { "verified": false, "reason": "expired | bad_signature | not_owned | unresolved" }
+400 malformed request
 ```
 
-The `ens/` service verifies the EIP-712 `ENSIP28Consent(bytes32 node,address account,uint256 chainId,uint64 expiresAt)` signature under domain `("SplitFill ENS Consent", "1", chainId)` and checks that the ENS name resolves to `account` or lists it under ENSIP-24 owned-account keys (`accounts[<erc7930Chain>][<account>]` / `account[<erc7930Chain>][0]`). Failed checks return HTTP 200 with `verified: false`. HTTP 5xx or timeout maps to `IdentityError::Unavailable`, and the gateway proceeds without a verified name.
+The service reads from the name's resolver:
+
+1. `data(node, "accounts[<accountChainId>]")`: consecutive 32-byte address words. The account must be listed. Otherwise `not_owned`.
+2. `data(node, "accounts[<accountChainId>][<lowercase 0x account>]")` = `abi.encode(uint256 expiresAt, bytes signature)`. Absent is `not_owned`. Zero expiry or empty signature is `bad_signature`. At or past expiry is `expired`. More than two years out is `bad_signature`.
+3. The EIP-712 signature over `Consent(bytes32 node, uint256 accountChainId, address account, uint256 expiresAt)`, domain `{name: "ENS Name Owned Accounts", version: "1", chainId: <chain the name lives on>}`, no `verifyingContract`. An account with code is checked with ERC-1271, any other with ecrecover. Contract accounts need `SPLITFILL_ACCOUNT_RPC_URL_<chainId>` set. Without it only externally owned accounts verify.
+
+A name resolving to the account is not consent, and does not verify. Failed checks return HTTP 200 with `verified: false`. HTTP 5xx or timeout maps to `IdentityError::Unavailable`, and the gateway proceeds without a verified name.
+
+## 3. Publish a consent (name owner)
+
+The listed account signs once with `splitfill.identity.sign_consent(name, key, ens_chain_id=..., account_chain_id=..., expires_at=...)`. The name owner writes the two records with `ens/src/provision.ts agent`, which prints calldata for `setData`. It overwrites `accounts[<chainId>]`, so a name with several accounts on one chain needs a combined listing.
+
+`fixtures/ens/consent.json` holds a consent signed by the SDK. The TypeScript verifier accepts it and the SDK tests recover its signer, so the two stay in step. The spec's own type hash and Sepolia and mainnet domain separators are checked in `ens/test/verify.test.ts`.

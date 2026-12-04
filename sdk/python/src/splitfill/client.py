@@ -121,7 +121,6 @@ class SignedRead:
     network: str
     amount: int
     name: str | None = None
-    name_proof: str | None = None
 
 
 def _wire(response: httpx.Response, header: str, model: type[BaseModel]):
@@ -358,8 +357,6 @@ class Client:
         }
         if read.name:
             headers["X-SplitFill-Name"] = read.name
-            if read.name_proof:
-                headers["X-SplitFill-Name-Proof"] = read.name_proof
         if prefer_async:
             headers["Prefer"] = "respond-async"
         try:

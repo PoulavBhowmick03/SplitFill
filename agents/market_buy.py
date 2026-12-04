@@ -19,9 +19,8 @@ from splitfill.client import SignedRead
 from splitfill.identity import (
     ENS_REGISTRY_ADDRESS,
     EnsResolver,
-    attach_claim,
+    attach_name,
     policy_for,
-    sign_name_claim,
 )
 from eth_account import Account
 from eth_hash.auto import keccak
@@ -60,11 +59,6 @@ def main() -> None:
     )
     parser.add_argument(
         "--agent-name", help="Optional ENS subname claimed by the buyer"
-    )
-    parser.add_argument(
-        "--ens-chain-id",
-        type=int,
-        default=int(os.environ.get("SPLITFILL_ENS_CHAIN_ID", "1")),
     )
     parser.add_argument("--model", required=True)
     parser.add_argument("--document", required=True, type=Path)
@@ -143,7 +137,6 @@ def buy(args: argparse.Namespace) -> None:
                 retained["network"],
                 retained["amount"],
                 retained.get("name"),
-                retained.get("name_proof"),
             )
         else:
             quote = client.quote(request)
@@ -159,10 +152,7 @@ def buy(args: argparse.Namespace) -> None:
             )
             signed = client.sign(quote, policy, key)
             if args.agent_name:
-                claim = sign_name_claim(
-                    args.agent_name, key, chain_id=args.ens_chain_id
-                )
-                signed = attach_claim(signed, claim)
+                signed = attach_name(signed, args.agent_name)
             save(
                 args.operation,
                 {
@@ -173,7 +163,6 @@ def buy(args: argparse.Namespace) -> None:
                     "network": signed.network,
                     "amount": signed.amount,
                     "name": signed.name,
-                    "name_proof": signed.name_proof,
                     "started_at": time.time() - (time.monotonic() - elapsed),
                 },
             )

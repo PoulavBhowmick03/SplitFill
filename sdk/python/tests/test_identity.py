@@ -1,5 +1,9 @@
+import time
+
 import httpx
 import pytest
+from eth_account import Account
+from eth_account.messages import encode_typed_data
 from ens import ENS
 from eth_abi import encode
 from eth_utils import keccak
@@ -11,17 +15,18 @@ from splitfill.client import ProtocolError
 from splitfill.identity import (
     ENS_REGISTRY_ADDRESS,
     ZERO_ADDRESS,
+    CONSENT_TYPES,
     EnsResolver,
     GatewayRecord,
     IdentityError,
     PaymentPreference,
     StaticResolver,
-    attach_claim,
+    attach_name,
     decode_payment_preferences,
     dns_encode,
     encode_erc7930_eip155,
     policy_for,
-    sign_name_claim,
+    sign_consent,
 )
 from test_client import (
     ASSET,
@@ -180,10 +185,64 @@ def test_erc7930_rejects_malformed_and_dns_encode_matches_spec() -> None:
     assert decode_payment_preferences(b"\x00\x01\x00\x00\x02\x00\x01\x00") == ()
 
 
-def test_sign_name_claim_and_attach_headers() -> None:
-    claim = sign_name_claim("Reader-1.splitfill.eth", KEY, expires_at=1_900_000_000)
-    assert claim.name == "reader-1.splitfill.eth"
-    assert '"chainId": 1' in claim.proof
+def test_consent_matches_ensip_28_and_name_header_has_no_proof() -> None:
+    expires = int(time.time()) + 3600
+    consent = sign_consent(
+        "Reader-1.splitfill.eth",
+        KEY,
+        ens_chain_id=11155111,
+        account_chain_id=31337,
+        expires_at=expires,
+    )
+    assert consent.name == "reader-1.splitfill.eth"
+    assert consent.record_key == f"accounts[31337][{consent.account.lower()}]"
+    # The record value decodes to (expiresAt, signature), as the spec stores it.
+    from eth_abi import decode
+
+    decoded_expiry, decoded_signature = decode(
+        ["uint256", "bytes"], bytes.fromhex(consent.record_value[2:])
+    )
+    assert decoded_expiry == expires
+    assert "0x" + decoded_signature.hex() == consent.signature
+    # Recover the signer from the spec's typed data, domain and struct.
+    typed = {
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+            ],
+            **CONSENT_TYPES,
+        },
+        "primaryType": "Consent",
+        "domain": {
+            "name": "ENS Name Owned Accounts",
+            "version": "1",
+            "chainId": 11155111,
+        },
+        "message": {
+            "node": ENS.namehash("reader-1.splitfill.eth"),
+            "accountChainId": 31337,
+            "account": consent.account,
+            "expiresAt": expires,
+        },
+    }
+    recovered = Account.recover_message(
+        encode_typed_data(full_message=typed),
+        signature=bytes.fromhex(consent.signature[2:]),
+    )
+    assert recovered == consent.account
+
+    for bad in (expires - 7200, int(time.time()) + 3 * 366 * 86_400):
+        with pytest.raises(IdentityError):
+            sign_consent(
+                "reader-1.splitfill.eth",
+                KEY,
+                ens_chain_id=1,
+                account_chain_id=31337,
+                expires_at=bad,
+            )
+
     seen: list[dict[str, str]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -194,14 +253,14 @@ def test_sign_name_claim_and_attach_headers() -> None:
         seen.append(dict(request.headers))
         return httpx.Response(
             200,
-            json={"choices": [], "splitfill": {"verified_name": claim.name}},
+            json={"choices": [], "splitfill": {"verified_name": consent.name}},
             headers={
                 "PAYMENT-RESPONSE": encoded(
                     {
                         "success": True,
                         "network": "eip155:31337",
                         "transaction": "0x" + "44" * 32,
-                        "payer": claim.account,
+                        "payer": consent.account,
                         "amount": "25000",
                     }
                 )
@@ -213,8 +272,46 @@ def test_sign_name_claim_and_attach_headers() -> None:
         pol = PaymentPolicy(
             chain_id=31337, asset=ASSET, recipient=RECIPIENT, max_amount=25000
         )
-        signed = attach_claim(client.sign(quote, pol, KEY), claim)
+        signed = attach_name(client.sign(quote, pol, KEY), "Reader-1.splitfill.eth")
         output, _ = client.submit(signed)
     assert seen[0]["x-splitfill-name"] == "reader-1.splitfill.eth"
-    assert seen[0]["x-splitfill-name-proof"] == claim.proof
+    assert "x-splitfill-name-proof" not in seen[0]
     assert output["splitfill"]["verified_name"] == "reader-1.splitfill.eth"
+
+
+def test_shared_consent_fixture_recovers_to_its_account() -> None:
+    import json
+    from pathlib import Path
+
+    fixture = json.loads(
+        (Path(__file__).parents[3] / "fixtures/ens/consent.json").read_text()
+    )
+    typed = {
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+            ],
+            **CONSENT_TYPES,
+        },
+        "primaryType": "Consent",
+        "domain": {
+            "name": "ENS Name Owned Accounts",
+            "version": "1",
+            "chainId": fixture["ensChainId"],
+        },
+        "message": {
+            "node": ENS.namehash(fixture["name"]),
+            "accountChainId": fixture["accountChainId"],
+            "account": fixture["account"],
+            "expiresAt": fixture["expiresAt"],
+        },
+    }
+    assert (
+        Account.recover_message(
+            encode_typed_data(full_message=typed),
+            signature=bytes.fromhex(fixture["signature"][2:]),
+        )
+        == fixture["account"]
+    )

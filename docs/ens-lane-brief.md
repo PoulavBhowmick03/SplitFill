@@ -13,7 +13,7 @@ Make ENS load-bearing in three places: the SDK finds the gateway by name and ref
 ## Your order
 1. E-02: register the parent on Sepolia at https://manager.ens.dev/. Check it has a resolver before any write.
 2. E-03: write the gateway records. Setters take DNS-encoded names. Send data records with viem, not ens-cli.
-3. E-09: fix the ENSIP-28 mismatch first. Read the spec at https://docs.ens.domains/ensip/28 and follow the delta list in PLAN.md.
+3. E-09 is done in code. Your job is to publish real consents: each agent signs with `sign_consent`, then you write its two records with `ens/src/provision.ts agent` (see `docs/ens-identity.md`, section 3).
 4. E-06: owned subnames through the ens-cli subregistry commands, 20 or more.
 5. E-07, if time: pool names on a separate resolver with a setter role scoped to one text key. Show one allowed and one rejected write.
 

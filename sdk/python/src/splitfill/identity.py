@@ -11,13 +11,13 @@ identity, so a gateway that answers with a different `payTo` is refused.
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from dataclasses import replace
 from typing import Protocol
 
 from ens import ENS
+from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_utils import to_checksum_address
 from pydantic import BaseModel, ConfigDict
@@ -288,67 +288,96 @@ class EnsResolver:
         )
 
 
-class NameClaim(BaseModel):
+class Consent(BaseModel):
+    """An account's signed ENSIP-28 consent to be listed under a name.
+
+    The name owner publishes `record_value` as the data record
+    `accounts[<account_chain_id>][<account>]`. Nothing is sent to the gateway.
+    """
+
     model_config = ConfigDict(frozen=True)
     name: str
     account: Address
-    proof: str
+    account_chain_id: int
+    expires_at: int
+    signature: str
+
+    @property
+    def record_key(self) -> str:
+        return f"accounts[{self.account_chain_id}][{self.account.lower()}]"
+
+    @property
+    def record_value(self) -> str:
+        return (
+            "0x"
+            + abi_encode(
+                ["uint256", "bytes"],
+                [self.expires_at, bytes.fromhex(self.signature.removeprefix("0x"))],
+            ).hex()
+        )
 
 
 CONSENT_TYPES = {
-    "ENSIP28Consent": [
+    "Consent": [
         {"name": "node", "type": "bytes32"},
+        {"name": "accountChainId", "type": "uint256"},
         {"name": "account", "type": "address"},
-        {"name": "chainId", "type": "uint256"},
-        {"name": "expiresAt", "type": "uint64"},
+        {"name": "expiresAt", "type": "uint256"},
     ]
 }
+MAX_CONSENT_SECONDS = 2 * 365 * 86_400
 
 
-def sign_name_claim(
+def sign_consent(
     name: str,
     private_key: bytes | str,
     *,
-    chain_id: int = 1,
-    expires_at: int | None = None,
-    ttl_seconds: int = 300,
-) -> NameClaim:
-    """Sign an ENSIP-28 EIP-712 consent proof binding `name` to the signer."""
+    ens_chain_id: int,
+    account_chain_id: int,
+    expires_at: int,
+) -> Consent:
+    """Sign the ENSIP-28 consent message for `name`.
+
+    `ens_chain_id` is the chain the name's records live on (11155111 for
+    Sepolia), not the chain the account pays from. The domain has no
+    verifyingContract, as the spec defines.
+    """
     if not ENS.is_valid_name(name):
         raise IdentityError(f"invalid ENS name {name!r}")
+    now = int(time.time())
+    if expires_at <= now or expires_at > now + MAX_CONSENT_SECONDS:
+        raise IdentityError("expires_at must be in the future, within two years")
     normalized = name.strip().lower()
     account = to_checksum_address(Account.from_key(private_key).address)
-    expiry = expires_at if expires_at is not None else int(time.time()) + ttl_seconds
-    signature = Account.sign_typed_data(
+    signed = Account.sign_typed_data(
         private_key,
         domain_data={
-            "name": "SplitFill ENS Consent",
+            "name": "ENS Name Owned Accounts",
             "version": "1",
-            "chainId": chain_id,
+            "chainId": ens_chain_id,
         },
         message_types=CONSENT_TYPES,
         message_data={
             "node": ENS.namehash(normalized),
+            "accountChainId": account_chain_id,
             "account": account,
-            "chainId": chain_id,
-            "expiresAt": expiry,
+            "expiresAt": expires_at,
         },
     )
-    proof = json.dumps(
-        {
-            "chainId": chain_id,
-            "expiresAt": expiry,
-            "signature": "0x" + signature.signature.hex(),
-        }
+    return Consent(
+        name=normalized,
+        account=account,
+        account_chain_id=account_chain_id,
+        expires_at=expires_at,
+        signature="0x" + signed.signature.hex(),
     )
-    return NameClaim(name=normalized, account=account, proof=proof)
 
 
-def attach_claim(read: SignedRead, claim: NameClaim) -> SignedRead:
-    """Attach an ENSIP-28 name claim to a signed read when the payer matches."""
-    if read.payer.lower() != claim.account.lower():
-        raise IdentityError("name claim account does not match signed payer")
-    return replace(read, name=claim.name, name_proof=claim.proof)
+def attach_name(read: SignedRead, name: str) -> SignedRead:
+    """Claim `name` on a signed read. The gateway checks the claim against ENS."""
+    if not ENS.is_valid_name(name):
+        raise IdentityError(f"invalid ENS name {name!r}")
+    return replace(read, name=name.strip().lower())
 
 
 def policy_for(
