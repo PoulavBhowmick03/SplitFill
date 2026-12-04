@@ -1,0 +1,26 @@
+[project]
+name = "splitfill-sdk"
+version = "0.1.0"
+description = "Python client helpers for SplitFill public document pools"
+requires-python = ">=3.11"
+dependencies = [
+    "eth-account>=0.13.7,<0.15",
+    "eth-hash[pycryptodome]==0.8.0",
+    "httpx>=0.28,<0.29",
+    "pydantic>=2.12,<3",
+    "pyunormalize<18",
+    "web3>=7.16.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/splitfill"]
+
+[dependency-groups]
+dev = ["pytest>=9,<10"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
