@@ -308,10 +308,16 @@ def main() -> None:
         assert label["source"] == "Bliss copy, test"
         assert registered()
 
-        # The same signed request again is answered from the catalog, not paid twice.
+        # The same signed request again gets the original 201 and receipt, not a second
+        # charge, even though the background task finished it while nobody waited.
         again = wire.post("/v1/pools", json=body, headers=headers)
-        assert again.status_code == 200 and again.json()["status"] == "exists"
+        assert again.status_code == 201, again.text
+        replayed = json.loads(base64.b64decode(again.headers["PAYMENT-RESPONSE"]))
+        assert replayed["transaction"] == again.json()["transactions"]["fee"]
+        assert again.json()["pool"]["pool_id"] == identity
         assert balance(chain.operator) == before + FEE
+        # Without the payment it is an ordinary lookup.
+        assert wire.post("/v1/pools", json=body).json()["status"] == "exists"
         served = wire.get(f"/v1/pools/{identity}/document").json()
         assert served["document"] == document
         assert served["published_by"]["label"] == label["label"]

@@ -493,11 +493,16 @@ pub(super) async fn create(
             "this document is blocked on this gateway",
         ));
     }
-    if let Some(response) = existing(&market, &document.id).await? {
+    if !headers.contains_key("payment-signature")
+        && let Some(response) = existing(&market, &document.id).await?
+    {
         return Ok(response);
     }
     // Serialize publishes. Checks below stay true until this request finishes.
     let mut store = publishing.store.lock().await;
+    if let Some(response) = replay(&store, config, publishing, &headers, &document.id)? {
+        return Ok(response);
+    }
     if let Some(response) = existing(&market, &document.id).await? {
         return Ok(response);
     }
@@ -606,6 +611,7 @@ pub(super) async fn create(
                 source: document.source.clone(),
                 name: verified_name(&headers, publishing, config, &payment.payer).await,
                 created_at: now,
+                result: None,
             };
             store.execute(
                 "INSERT INTO publications(key, proof, payer, pool_id, created_at, status, job)
@@ -647,39 +653,96 @@ pub(super) async fn create(
         }
         Outcome::Published { details, outcome } => {
             drop(store);
-            let fee_transaction = outcome["transaction"].clone();
-            let settlement = json!({
-                "success": true,
-                "network": config.network,
-                "transaction": fee_transaction,
-                "payer": payment.payer,
-                "amount": publishing.fee.to_string(),
-            });
-            let mut response = reply(
-                StatusCode::CREATED,
-                json!({
-                    "status": "published",
-                    "pool": details,
-                    "transactions": {
-                        "fee": fee_transaction,
-                        "register": outcome["registerTransaction"],
-                        "epoch": outcome["epochTransaction"],
-                    },
-                    "notice": NOTICE,
-                    "next": format!(
-                        "Buy your own read now at POST /v1/chat/completions with X-SplitFill-Pool: {}. \
-                         You are reader 1 and pay the full prefill price. Later readers pay less, and \
-                         part of what they pay comes back to you as a rebate.",
-                        document.id
-                    ),
-                }),
-            );
-            response
-                .headers_mut()
-                .insert("payment-response", encode(&settlement)?);
-            Ok(response)
+            published_response(
+                config,
+                publishing,
+                &payment.payer,
+                &document.id,
+                &details,
+                &outcome,
+            )
         }
     }
+}
+
+/// 201 for a publish this fee paid for. A resent request gets the same answer.
+fn published_response(
+    config: &Config,
+    publishing: &Publishing,
+    payer: &str,
+    id: &str,
+    details: &Value,
+    outcome: &Value,
+) -> Result<Response, ApiError> {
+    let fee_transaction = outcome["transaction"].clone();
+    let settlement = json!({
+        "success": true,
+        "network": config.network,
+        "transaction": fee_transaction,
+        "payer": payer,
+        "amount": publishing.fee.to_string(),
+    });
+    let mut response = reply(
+        StatusCode::CREATED,
+        json!({
+            "status": "published",
+            "pool": details,
+            "transactions": {
+                "fee": fee_transaction,
+                "register": outcome["registerTransaction"],
+                "epoch": outcome["epochTransaction"],
+            },
+            "notice": NOTICE,
+            "next": format!(
+                "Buy your own read now at POST /v1/chat/completions with X-SplitFill-Pool: {id}. \
+                 You are reader 1 and pay the full prefill price. Later readers pay less, and \
+                 part of what they pay comes back to you as a rebate."
+            ),
+        }),
+    );
+    response
+        .headers_mut()
+        .insert("payment-response", encode(&settlement)?);
+    Ok(response)
+}
+
+/// The answer already given to this exact signed fee, if it published this pool.
+fn replay(
+    store: &Connection,
+    config: &Config,
+    publishing: &Publishing,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<Option<Response>, ApiError> {
+    let Ok(payment) = Authorization::parse(headers) else {
+        return Ok(None);
+    };
+    let row: Option<(String, String, String, String)> = store
+        .query_row(
+            "SELECT proof, status, pool_id, job FROM publications WHERE key = ?1",
+            params![payment.key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((proof, status, pool, job)) = row else {
+        return Ok(None);
+    };
+    if proof != payment.proof || status != "published" || pool != id {
+        return Ok(None);
+    }
+    let job: Job = serde_json::from_str(&job).map_err(catalog_error)?;
+    let Some(result) = job.result else {
+        return Ok(None);
+    };
+    published_response(
+        config,
+        publishing,
+        &job.payer,
+        id,
+        &result["details"],
+        &result["outcome"],
+    )
+    .map(Some)
 }
 
 /// Everything needed to finish a paid publish without the client, kept until it ends.
@@ -693,6 +756,9 @@ struct Job {
     source: Option<String>,
     name: Option<String>,
     created_at: u64,
+    /// The pool and transactions, once published, so a resent request gets the same 201.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
 }
 
 enum Outcome {
@@ -796,9 +862,11 @@ async fn attempt(
         },
     )
     .await?;
+    let mut finished = serde_json::to_value(job).map_err(catalog_error)?;
+    finished["result"] = json!({"details": details, "outcome": outcome});
     store.execute(
-        "UPDATE publications SET status = 'published' WHERE key = ?1",
-        params![job.key],
+        "UPDATE publications SET status = 'published', job = ?2 WHERE key = ?1",
+        params![job.key, finished.to_string()],
     )?;
     Ok(Outcome::Published { details, outcome })
 }

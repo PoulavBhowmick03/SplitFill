@@ -27,7 +27,7 @@ The gateway computes the pool ID with the same function as `serving/market_opera
 | The pool exists | 200 with `status: exists`, the next reader index and its price. No fee. |
 | No pool, no payment | 402. `PAYMENT-REQUIRED` carries an exact x402 fee to the operator's `payTo`. The body carries the attestation to sign, the limits and a notice that nothing checks the text is public. |
 | Payment and attestation | The bridge checks the attestation signature, settles the fee, sends `register` and `startEpoch`, and the gateway lists the pool. 201 with `PAYMENT-RESPONSE`, the pool and the three transaction hashes. |
-| Still confirming | 202 with `status: confirming`. The gateway keeps the paid job and finishes it on its own, every few seconds and again after a restart. The client can wait and check `GET /v1/pools/{id}`, or send the same signed request again. It must not sign a new fee. |
+| Still confirming | 202 with `status: confirming`. The gateway keeps the paid job and finishes it on its own, every few seconds and again after a restart. The client can wait and check `GET /v1/pools/{id}`, or send the same signed request again: once the pool is open, that returns the original 201 and receipt. It must not sign a new fee. |
 | Bridge unreachable | 503. Retry with the same `PAYMENT-SIGNATURE`. The bridge resumes from its journal and never charges twice. |
 
 The publisher then buys its own read through `POST /v1/chat/completions` as reader 1.
