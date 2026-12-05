@@ -11,7 +11,7 @@ SplitFill is a payment layer for shared KV caches. Agents reading the same publi
 - `gateway/` Rust (axum, tokio, alloy, tracing). Proxy, x402, pricing, rent, residency.
 - `contracts/` Solidity, Foundry. PoolRegistry, RebateVault.
 - `sdk/python/` canonicalization, poolId, x402 client, claims.
-- `agents/` LangGraph demo agents.
+- `agents/` demo agents. `autonomous_reader.py` decides what to buy under a budget and writes a decision trace. `splitfill_mcp.py` is the MCP server.
 - `auditor/` TTFT verifier. `bench/` benchmarks. `dashboard/` Next.js.
 - `serving/` vLLM configs and `mock-vllm`. `fixtures/` shared pricing vectors. `docs/` specs.
 

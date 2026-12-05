@@ -271,3 +271,124 @@
     gap: 4px;
   }
 }
+
+/* Recorded autonomous run */
+.sf-run {
+  margin-top: 48px;
+  padding: 24px;
+  background: var(--surface-low);
+  border: 1px solid var(--outline-subtle);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.sf-run-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.sf-run-title {
+  margin-top: 10px;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.4px;
+  color: var(--ink);
+}
+
+.sf-run-sub {
+  margin-top: 6px;
+  max-width: 62ch;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--muted);
+}
+
+.sf-run-rules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 24px;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.sf-run-rules dt {
+  color: var(--muted);
+}
+
+.sf-run-rules dd {
+  margin: 0;
+  color: var(--ink);
+}
+
+.sf-run-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sf-run-row {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 14px;
+  align-items: start;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--outline-subtle);
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--ink);
+}
+
+.sf-run-row[data-action="skip"] {
+  opacity: 0.78;
+}
+
+.sf-run-detail {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.sf-run-detail a {
+  color: var(--accent);
+}
+
+.sf-run-total {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.sf-run-note {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.sf-run-cmd {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--outline-subtle);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 767px) {
+  .sf-run-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}

@@ -141,3 +141,16 @@ Publishing is on in production (`SPLITFILL_PUBLISH_ENABLED=true`, fee 10000 unit
 
 The first publish attempt failed. `x402.org/facilitator/verify` returned valid, but `/settle` returned `invalid_exact_evm_transaction_failed`: the facilitator's only EVM signer `0xd407…f1bf` held about 0.0000005 ETH on Base Sepolia. Every read and publish fails while that is true, and nothing on our side can tell. I sent it 0.01 test ETH (`0xab7b…dfa9`) and the retry passed. Check `cast balance 0xd407e409E34E0b9afb99EcCeb609bDbcD5e7f1bf --rpc-url https://sepolia.base.org` before recording the demo or opening judging. A self-hosted facilitator that submits `transferWithAuthorization` with the operator key would remove this dependency. That is not built.
 
+## Autonomous reader run (2026-12-05)
+
+`agents/autonomous_reader.py` got the gateway name `splitfill.eth` and a budget of 120000 units. It resolved the payTo from ENS, checked each of the six documents against its hash, compared every free quote with the standalone price, and applied its rules (ceiling 100000 per read, at least 30% saving, never the first reader, at most 3 reads). The wallet `0x807e…b25E` had claimed `scout-1.splitfill.eth` with its own ENSIP-28 signature through `/claim-api/claim`.
+
+- Bought 3 reads for 93334 units in total. Reading alone would have cost 300000.
+- Every receipt shows `verified_name: scout-1.splitfill.eth`.
+- Payments: [Northwind, reader 10](https://sepolia.basescan.org/tx/0x0dec1f7b2b0ea760752dc7147d2bee852aef4bbe25d8e841b95b9c06d428dde1), [publish test, reader 3](https://sepolia.basescan.org/tx/0xe6c95a375201ab9583a5f4cf25ec37fe974782a93c7093020ed3c910e7ef8e40), [Gettysburg, reader 2](https://sepolia.basescan.org/tx/0x2b46df9b0ed1fb87f5988166ba35e048b4adaeda1150d0411017a676dd3cc47b).
+- It skipped three pools where it would have been the first reader, and stopped at its read limit.
+- `cached_tokens` was 0 on all three. The GPU had scaled to zero and just restarted, so the prefix cache was cold. The price each reader paid followed the vault's split, but the first answers did not come from a warm cache. Keep the engine warm while judging.
+- The first attempt failed with "inference unavailable": the engine was cold. The gateway verified the payment and then declined to charge, and the buyer kept all 400000 units.
+
+The dashboard shows this run on the Agents page as a recorded run (`dashboard/public/agent-run.json` is the agent's own output).
+

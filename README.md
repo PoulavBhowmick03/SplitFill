@@ -222,6 +222,19 @@ Screenshots are not committed. To make them, serve `dashboard/out` with any stat
 
 The `/claim` page lets a connected wallet claim a `<label>.splitfill.eth` subname with its own signed consent. The registrar service is live on Ethereum Sepolia (docs/ens-identity.md, section 15). Each wallet may claim one name.
 
+## Autonomous reader
+
+`agents/autonomous_reader.py` is a buyer that decides for itself. Give it a gateway ENS name and a budget:
+
+```
+uv run --project sdk/python python agents/autonomous_reader.py \
+  --gateway-name splitfill.eth --budget 120000 --dry-run
+```
+
+It resolves the gateway and its payTo from ENS, checks every document against its content hash, takes a free quote on each pool, and compares it with the standalone price. Plain rules then decide: a price ceiling, a total budget, a minimum saving, no seat as the first reader unless allowed, and a read limit. It prints why for every decision and can write the trace with `--trace`. `--claim <label>` has its wallet sign an ENSIP-28 consent and register `<label>.splitfill.eth` first, so receipts show a verified name. `--dry-run` decides and signs nothing. A recorded live run is on the Agents page, and the evidence is in `docs/base-sepolia.md`.
+
+Run `just preflight` before a demo. It checks the gateway, the facilitator's gas, the operator's gas, MCP, the dashboard and ENS, and the GPU when `VLLM_URL` and `VLLM_API_KEY` are set.
+
 ## Ecosystem integrations
 
 - **Base:** contracts and x402 USDC settlement on Base Sepolia; optional small Base mainnet run.
