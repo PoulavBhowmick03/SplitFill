@@ -590,7 +590,7 @@ code {
 .market-card button.proof-link {
   background: var(--accent);
   border-color: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 
 .market-card dl a {
@@ -802,7 +802,7 @@ tbody tr:nth-child(even) {
   border: 1px solid var(--accent);
   border-radius: 8px;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   font: inherit;
   font-weight: 600;
   cursor: pointer;

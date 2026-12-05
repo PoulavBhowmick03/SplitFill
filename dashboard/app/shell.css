@@ -360,3 +360,9 @@ textarea {
 th {
   background: var(--surface);
 }
+
+.purchase p code,
+.market-card p code {
+  display: inline;
+}
+

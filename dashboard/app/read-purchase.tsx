@@ -641,7 +641,7 @@ export function ReadPurchase({
         Use a funded wallet on {network.label}. This browser saves your pending
         purchase and resumes checking when you return.
       </p>
-      <X402Steps offer={!!offer} purchase={!!purchase} result={!!result} busy={busy} />
+      <X402Steps offer={!!offer} purchase={!!purchase} result={!!result} busy={busy} network={network.label} />
       {network.rpc && (
         <p>
           Local RPC <code>{network.rpc}</code> · Chain ID {network.chainId}
