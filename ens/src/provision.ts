@@ -136,6 +136,24 @@ export function buildGatewayRecordCalls(spec: GatewayRecordSpec): CallSpec[] {
   return calls;
 }
 
+/** The two ENSIP-28 data records for one owned account: listing and proof. */
+export function ownedAccountRecords(
+  spec: Pick<AgentAccountSpec, "account" | "accountChainId" | "expiresAt" | "signature">,
+): { key: string; value: Hex }[] {
+  const account = getAddress(spec.account);
+  const listingKey = `accounts[${spec.accountChainId}]`;
+  return [
+    { key: listingKey, value: encodeAbiParameters([{ type: "address" }], [account]) },
+    {
+      key: `${listingKey}[${account.toLowerCase()}]`,
+      value: encodeAbiParameters(
+        [{ type: "uint256" }, { type: "bytes" }],
+        [spec.expiresAt, spec.signature],
+      ),
+    },
+  ];
+}
+
 /**
  * Lists one owned account under the name and stores its consent proof, as
  * ENSIP-28 describes. `accounts[<chainId>]` is overwritten, so a name with
@@ -146,33 +164,10 @@ export function buildAgentOwnedAccountCalls(spec: AgentAccountSpec): CallSpec[] 
   const node = namehash(normalized);
   const dns = dnsEncode(normalized);
   const resolver = getAddress(spec.resolver);
-  const account = getAddress(spec.account);
   const set = settersFor(spec.style ?? "permissioned");
-  const listingKey = `accounts[${spec.accountChainId}]`;
-  const proofKey = `${listingKey}[${account.toLowerCase()}]`;
-
-  return [
-    call(
-      resolver,
-      dns,
-      `setData(${normalized}, ${listingKey})`,
-      set.data(node, dns, listingKey, encodeAbiParameters([{ type: "address" }], [account])),
-    ),
-    call(
-      resolver,
-      dns,
-      `setData(${normalized}, ${proofKey})`,
-      set.data(
-        node,
-        dns,
-        proofKey,
-        encodeAbiParameters(
-          [{ type: "uint256" }, { type: "bytes" }],
-          [spec.expiresAt, spec.signature],
-        ),
-      ),
-    ),
-  ];
+  return ownedAccountRecords(spec).map(({ key, value }) =>
+    call(resolver, dns, `setData(${normalized}, ${key})`, set.data(node, dns, key, value)),
+  );
 }
 
 function main(): void {

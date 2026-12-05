@@ -83,3 +83,7 @@ market-local url="" model="splitfill-a": setup build
 # Manual: writes one ENSIP-24 record on Sepolia. Needs SPLITFILL_SMOKE_KEY, SPLITFILL_SMOKE_NAME, SPLITFILL_ENS_RPC_URL.
 ens-smoke:
     cd ens && pnpm smoke
+
+# Simulate (default) or send (add --send) provision.ts calldata on Sepolia. Example: just ens-apply calls.json
+ens-apply file *flags:
+    cd ens && pnpm apply {{file}} {{flags}}

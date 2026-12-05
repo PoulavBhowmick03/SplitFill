@@ -19,3 +19,6 @@ node_modules/
 *.tsbuildinfo
 
 /dashboard/.vercel/
+
+# Testnet wallet keys for the ENS demo fleet. Never commit.
+/ens/.fleet/

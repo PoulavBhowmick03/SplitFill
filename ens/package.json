@@ -8,7 +8,9 @@
     "lint": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "start": "node --experimental-strip-types src/server.ts",
-    "smoke": "node --experimental-strip-types src/smoke.ts"
+    "smoke": "node --experimental-strip-types src/smoke.ts",
+    "apply": "node --experimental-strip-types src/apply.ts",
+    "fleet": "node --experimental-strip-types src/fleet.ts"
   },
   "dependencies": {
     "viem": "^2.35.0"

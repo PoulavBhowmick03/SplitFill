@@ -15,6 +15,7 @@ import {
   buildAgentOwnedAccountCalls,
   buildGatewayRecordCalls,
 } from "../src/provision.ts";
+import { planFleet } from "../src/fleet.ts";
 import { createVerifierServer } from "../src/server.ts";
 import {
   consentTypedData,
@@ -327,4 +328,50 @@ test("provisioner encodes ENSv2 name-based setters, or legacy node-based ones", 
   });
   // setAddress(bytes,uint256,bytes) is 0xb4436dde.
   assert.equal(gateway[0].data.slice(0, 10), "0xb4436dde");
+});
+
+test("fleet plan: every reader signs a consent the verifier accepts", async () => {
+  const keys = [OWNER, OTHER].map((_, i) =>
+    (i === 0
+      ? "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
+      : "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a") as Hex,
+  );
+  const agents = await planFleet({
+    parent: "splitfill.eth",
+    keys,
+    resolver: OWNER.address,
+    accountChainId: PAY_CHAIN,
+    ensChainId: ENS_CHAIN,
+    expiresAt: BigInt(NOW + 86_400),
+  });
+  assert.deepEqual(
+    agents.map((a) => a.name),
+    ["reader-1.splitfill.eth", "reader-2.splitfill.eth"],
+  );
+  for (const agent of agents) {
+    assert.equal(agent.calls.length, 3); // address, listing, proof
+    const recs: Records = new Map([
+      [
+        `accounts[${PAY_CHAIN}]`,
+        `0x${agent.account.slice(2).toLowerCase().padStart(64, "0")}` as Hex,
+      ],
+      [
+        `accounts[${PAY_CHAIN}][${agent.account.toLowerCase()}]`,
+        encodeAbiParameters(
+          [{ type: "uint256" }, { type: "bytes" }],
+          [agent.expiresAt, agent.signature],
+        ),
+      ],
+    ]);
+    const result = await verifyClaim(
+      { name: agent.name, account: agent.account, accountChainId: PAY_CHAIN },
+      {
+        reader: reader(recs),
+        verifySignature: createSignatureVerifier(),
+        ensChainId: ENS_CHAIN,
+        nowSeconds: () => NOW,
+      },
+    );
+    assert.deepEqual(result, { verified: true, name: agent.name });
+  }
 });

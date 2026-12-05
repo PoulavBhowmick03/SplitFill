@@ -52,3 +52,29 @@ The listed account signs once with `splitfill.identity.sign_consent(name, key, e
 **Checked live on Sepolia (read-only):** `splitfill.eth` is not in the old registry. The Universal Resolver finds resolver `0x565115931c575e3146002a2D0f7d2e1c77C85F09`, which reports support for the name-based setters and ENSIP-10, and none of the legacy getters. Reads of its `addr` return the owner wallet. No gateway records are written yet.
 
 `just ens-smoke` writes and reads back one record on a real Sepolia name. It needs `SPLITFILL_SMOKE_KEY`, `SPLITFILL_SMOKE_NAME` and `SPLITFILL_ENS_RPC_URL`, sends a transaction, and refuses any chain except Sepolia.
+
+## 5. Provisioning runbook (Sepolia)
+
+Each step simulates first. Nothing is sent unless you add `--send`, and that needs a testnet key in `SPLITFILL_SMOKE_KEY`.
+
+```
+export SPLITFILL_ENS_RPC_URL=<Sepolia RPC>
+export SPLITFILL_ENS_OWNER=<address that owns the name>
+
+# Gateway records (endpoint, payTo, payment preference, context)
+cd ens && node --experimental-strip-types src/provision.ts gateway \
+  <name> <resolver> <payTo> <endpoint> 84532 <usdc> "<context>" > /tmp/gateway-calls.json
+just ens-apply /tmp/gateway-calls.json            # dry run
+just ens-apply /tmp/gateway-calls.json --send     # real
+
+# Reader fleet: reader-1..N as record-only subnames, each with its own consent
+cd ens && pnpm fleet <name> <N> <resolver> 84532 .fleet/keys.json 30 > /tmp/fleet-calls.json
+just ens-apply /tmp/fleet-calls.json
+```
+
+`<resolver>` is the contract the Universal Resolver reports for the name. `findResolver` in `ens/src/verify.ts` returns it. Reader wallet keys are written to `ens/.fleet/keys.json`, which is gitignored. They are testnet-only.
+
+**Checked on Sepolia by simulation (nothing sent):** the owner wallet can write the gateway records, and can write records for subnames such as `reader-1.splitfill.eth` on the parent's resolver. The Universal Resolver already routes those subnames to that resolver. So record-only subnames resolve without registering them.
+
+**Open question:** whether the ENS prize counts record-only subnames as "registered". Owned subnames (a subregistry attached to the parent, one `register()` per reader) would settle that. They are not built.
+
