@@ -28,6 +28,12 @@ primary_region = "sin"
   SPLITFILL_ENS_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com"
   SPLITFILL_ENS_CHAIN_ID = "11155111"
   SPLITFILL_ACCOUNT_RPC_URL_84532 = "https://sepolia.base.org"
+  # Let a buyer publish a public document for a small fee. The gateway and the
+  # settlement bridge both read these. One L4 holds few documents warm, so the cap is low.
+  SPLITFILL_PUBLISH_ENABLED = "true"
+  SPLITFILL_PUBLISH_FEE = "10000"
+  SPLITFILL_PUBLISH_MAX = "20"
+  SPLITFILL_PUBLISH_BLOCKLIST = "/data/publish-blocklist.txt"
 
 [mounts]
   source = "splitfill_data"
