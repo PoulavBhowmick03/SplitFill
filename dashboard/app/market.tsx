@@ -274,8 +274,10 @@ export function Market() {
 
   const pooledUnits = quote ? quote.prefix_price : previewPool.pooled_usdc;
   const standaloneUnits = quote ? quote.standalone_prefix_price : previewPool.standalone_usdc;
+  // A live pool shows no price until a real quote arrives. The sample numbers belong to the preview only.
+  const awaitingQuote = Boolean(livePool) && !quote;
   const savingsPct =
-    BigInt(standaloneUnits) > 0n && BigInt(pooledUnits) < BigInt(standaloneUnits)
+    !awaitingQuote && BigInt(standaloneUnits) > 0n && BigInt(pooledUnits) < BigInt(standaloneUnits)
       ? Number(((BigInt(standaloneUnits) - BigInt(pooledUnits)) * 100n) / BigInt(standaloneUnits))
       : 0;
 
@@ -470,7 +472,7 @@ export function Market() {
                   </span>
                   {savingsPct > 0 && <span className="sf-pill sf-pill-accent">Save {savingsPct}%</span>}
                 </div>
-                <strong>{usdc(pooledUnits)}</strong>
+                <strong>{awaitingQuote ? "—" : usdc(pooledUnits)}</strong>
                 <small>test USDC · x402 exact</small>
               </div>
 
@@ -478,10 +480,13 @@ export function Market() {
                 <span className="sf-mono-sm" style={{ color: "var(--muted)" }}>
                   Standalone prefill
                 </span>
-                <strong>{usdc(standaloneUnits)}</strong>
+                <strong>{awaitingQuote ? "—" : usdc(standaloneUnits)}</strong>
                 <small>test USDC · isolated read</small>
               </div>
             </div>
+            {awaitingQuote && !quoteError && (
+              <p className="sf-hint">Press Check price for this pool's live quote. Nothing is charged.</p>
+            )}
 
             {quoteError && <p className="sf-status-warn">{quoteError}</p>}
             {quote && (

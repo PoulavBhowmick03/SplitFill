@@ -76,3 +76,8 @@ The bridge writes the vault record only after the payment transfer is in a block
 ## Keeping the GPU cost low
 
 `serving/modal_vllm.py` scales to zero by default (`SPLITFILL_MODAL_MIN=0`) with a 5 minute idle window (`SPLITFILL_MODAL_SCALEDOWN=300`). The first read after idle waits for a cold start of about 4 minutes, so an authorization signed during the start can expire. Run `just modal-warm` before a demo or recording, or deploy with `SPLITFILL_MODAL_MIN=1` for the judging window and back to 0 afterwards. The prefix cache is lost whenever the container stops. The gateway's fee sampler polls the engine's `/metrics`, which would keep the GPU awake, so the Fly config sets `SPLITFILL_FEE_INTERVAL_SECONDS=86400`. A gateway restart still wakes the engine once.
+
+## Preflight
+
+Run `just preflight` before recording the demo or opening judging. It reads public state and asks for one free quote, and it signs and spends nothing. It checks that the gateway lists pools and quotes a price, that the x402.org facilitator's gas wallet and the operator both hold Base Sepolia ETH, that the MCP endpoint answers, that the dashboard loads, and that the ENS records pass `just ens-check`. With `VLLM_URL` and `VLLM_API_KEY` set it also checks that the GPU is awake. It exits 1 if anything fails, and each failure names the fix.
+

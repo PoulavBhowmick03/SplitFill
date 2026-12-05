@@ -76,12 +76,17 @@
 
 .sf-pool-tab-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--muted);
+}
+
+.sf-pool-tab-meta > span {
+  white-space: nowrap;
 }
 
 .sf-market-grid {
