@@ -127,3 +127,17 @@ The live smoke test used the Rust gateway, the Python SDK, and the public x402.o
 | 2 | 0.05 | [Receipt](https://sepolia.basescan.org/tx/0x03ede3e2d4416686d9b1963cbb20d6ba1583424a918645895ce23465ef2d97d3) | [Receipt](https://sepolia.basescan.org/tx/0x0a7c6fd187e2569070bd7e3f6e0ba28b5eff90bc81b3fb5629f28b7243d042c7) |
 
 The first reader claimed 0.05 test USDC. The reader's balance increased by that amount. The vault balance and the reader's claimable rebate both returned to zero. [Claim receipt](https://sepolia.basescan.org/tx/0xd861fe2bfa54636a24865d441f57b0b7d3958881e60e299ab8f2131f2c57cfa7)
+
+## Live publish (2026-12-06)
+
+Publishing is on in production (`SPLITFILL_PUBLISH_ENABLED=true`, fee 10000 units, cap 20). One real run through `https://www.splitfill.xyz`, using the SDK `read_or_create`:
+
+- A fresh wallet `0xf66c…8baD61` published a public-domain text (the US Constitution preamble) and read first. 49 seconds from request to answer. It spent 110000 units: the 10000 fee and the 100000 full prefix price (reader 1).
+- Fee payment: [`0xa175…c437`](https://sepolia.basescan.org/tx/0xa175b6e3e39593e93f9b020f47b54789bc7255e286ac9c9a117361f85b2ec437). Registration: [`0xea33…f888`](https://sepolia.basescan.org/tx/0xea33aa5c28c1b6506a370e066c2d2b0d77a68a2dba26ef70777cd8a2f669f888). Epoch start: [`0x9aca…ef56`](https://sepolia.basescan.org/tx/0x9acafdb23e05dfe3d600aec5bee10f3937403ca0e0222281421a07c537feef56). First read: [`0x80a1…b83f`](https://sepolia.basescan.org/tx/0x80a1405ee1d77119f3d39de60df7274515b2a0b06e126e65c4d1caa483feb83f), vault record [`0x5d16…b9d9`](https://sepolia.basescan.org/tx/0x5d16b88c1fe3bc6ca1f5a8e86ff2406f303a8edd26c80a46a5d64af1363bb9d9).
+- `GET /v1/pools` then listed the pool with `published_by` and the label "unreviewed".
+- A second wallet `0xf4a0…21ee` found the same text, paid no fee, and read as reader 2 for 50000 units (C/2) in 13 seconds: [`0x9381…75d3`](https://sepolia.basescan.org/tx/0x938117c90567e6ddeb666e2b3378f6cd825da88adc6c7b81887ce2f325b475d3).
+
+### The public facilitator can run out of gas
+
+The first publish attempt failed. `x402.org/facilitator/verify` returned valid, but `/settle` returned `invalid_exact_evm_transaction_failed`: the facilitator's only EVM signer `0xd407…f1bf` held about 0.0000005 ETH on Base Sepolia. Every read and publish fails while that is true, and nothing on our side can tell. I sent it 0.01 test ETH (`0xab7b…dfa9`) and the retry passed. Check `cast balance 0xd407e409E34E0b9afb99EcCeb609bDbcD5e7f1bf --rpc-url https://sepolia.base.org` before recording the demo or opening judging. A self-hosted facilitator that submits `transferWithAuthorization` with the operator key would remove this dependency. That is not built.
+
