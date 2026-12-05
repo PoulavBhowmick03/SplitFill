@@ -112,6 +112,7 @@ pub(super) async fn router(mut template: Config, path: PathBuf) -> Result<Router
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
         .route("/v1/pools", get(pools))
         .route("/v1/pools/{id}", get(details))
+        .route("/v1/pools/{id}/document", get(document))
         .route("/v1/pools/{id}/rebate", get(rebate))
         .route("/v1/fees", get(fees))
         .route(CHAT, post(read))
@@ -378,6 +379,14 @@ async fn details(
     let app = market.select(&id, None).await?;
     let ledger = app.ledger.lock().await;
     Ok(Json(pool_details(&app, &id, &ledger)?))
+}
+
+async fn document(
+    State(market): State<Arc<Market>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let app = market.select(&id, None).await?;
+    Ok(Json(super::document_details(&app.config.pool, &id)?))
 }
 
 fn quoted_epoch(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {

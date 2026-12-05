@@ -99,6 +99,7 @@ The facilitator submits one transaction per read. The vault transfers the author
 | `GET /v1/pools` | Bundled public pool and delayed reader bucket |
 | `GET /v1/pools/{id}` | Pool model, template, epoch, and delayed reader bucket |
 | `POST /v1/chat/completions` | One non-streaming question. Select the pool with `X-SplitFill-Pool` or `splitfill.pool_id`. The first request returns an exact quote. Replay with `PAYMENT-SIGNATURE` for a completion and `PAYMENT-RESPONSE`. |
+| `GET /v1/pools/{id}/document` | The public text the pool answers from, with its content hash and model alias |
 | `GET /v1/pools/{id}/rebate` | Cumulative entitlement for an earlier read. Supply its original `PAYMENT-SIGNATURE`. Use the vault for the outstanding claimable balance. |
 
 ### Local configuration

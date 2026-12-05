@@ -167,6 +167,10 @@ def main() -> None:
             )
             chain.send(chain.registry, "startEpoch(bytes32)", identity)
             assert publish(document, 1)["pool_id"] == identity
+            served = wire.get(f"/v1/pools/{identity}/document").json()
+            assert served["document"] == document
+            assert served["content_hash"] == content
+            assert served["model"] == model
             assert [
                 pool.pool_id for pool in sdk.pools(model=model, content_hash=content)
             ] == [identity]
