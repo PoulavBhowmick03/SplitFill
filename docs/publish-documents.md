@@ -187,3 +187,8 @@ Each of these needs the owner, Fly access or funds, so none is done:
 7. **One operator key in two places.** The bridge and `serving/market_operator.py` both sign with the operator key. Do not run the operator tool while the bridge is registering a pool, or the two can pick the same nonce. This was already true for vault anchors.
 
 Earlier design options (operator-reviewed requests, open on-chain registration) are in this file's git history.
+
+## Upload and link import on /publish
+
+The page can fill the text from an uploaded file or from a link, as well as from paste. Both run in the visitor's browser (`dashboard/app/import-text.ts`). The gateway still never fetches a URL, so a link cannot make it reach anywhere. A file is read as text up to 1 MB, and a binary file such as a PDF is refused. A link must be https (plain http only for localhost), and it works only if the site allows browsers to read it. A web page is reduced to its readable text. If the text is over 16 KB the page offers to keep the first 16 KB, and it says so, so nothing is cut silently. The link or file name goes into the source field, and it is still unchecked.
+

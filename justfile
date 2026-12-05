@@ -177,3 +177,7 @@ ens-set-endpoint url *flags:
     cd ens && node --experimental-strip-types src/set-endpoint.ts splitfill.eth {{url}} > /tmp/splitfill-endpoint.json
     cd ens && pnpm apply /tmp/splitfill-endpoint.json {{flags}}
 
+# Check the live demo before recording or judging. Reads public state only. Exit 1 on a failure.
+# Set VLLM_URL and VLLM_API_KEY (from .env) to also check that the GPU is awake.
+preflight:
+    python3 bench/preflight.py

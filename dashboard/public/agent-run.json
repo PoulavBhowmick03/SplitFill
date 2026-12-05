@@ -1,0 +1,207 @@
+{
+  "summary": {
+    "spent": 93334,
+    "saved_vs_standalone": 206666,
+    "reads": 3,
+    "dry_run": false
+  },
+  "trace": [
+    {
+      "at": "2026-12-05T19:31:33+00:00",
+      "step": "resolve",
+      "name": "splitfill.eth",
+      "endpoint": "https://www.splitfill.xyz",
+      "pay_to": "0x3B661D4F06c11CA4319576B58161016F99DfcAe7",
+      "reason": "I pay only the address the ENS name resolves to, never the 402's own payTo"
+    },
+    {
+      "at": "2026-12-05T19:31:33+00:00",
+      "step": "claim",
+      "name": "scout-1.splitfill.eth",
+      "reason": "already registered; I read under it and the gateway verifies it against ENS"
+    },
+    {
+      "at": "2026-12-05T19:31:34+00:00",
+      "step": "observe",
+      "pools": 6,
+      "model": "splitfill-a"
+    },
+    {
+      "at": "2026-12-05T19:31:35+00:00",
+      "step": "observe",
+      "pool": "0x03500bac2f",
+      "title": "The Employment Situation, November 2026",
+      "document": "hash verified",
+      "price": 100000,
+      "reader": 1
+    },
+    {
+      "at": "2026-12-05T19:31:36+00:00",
+      "step": "observe",
+      "pool": "0x5a8027f2d9",
+      "title": "Test document published live on Base Sepolia by SplitFill's publish flow.",
+      "document": "hash verified",
+      "price": 33334,
+      "reader": 3
+    },
+    {
+      "at": "2026-12-05T19:31:37+00:00",
+      "step": "observe",
+      "pool": "0x5b3b8d06bd",
+      "title": "The Gettysburg Address (Bliss copy)",
+      "document": "hash verified",
+      "price": 50000,
+      "reader": 2
+    },
+    {
+      "at": "2026-12-05T19:31:38+00:00",
+      "step": "observe",
+      "pool": "0xaa06942df6",
+      "title": "Auditing Prompt Caching in Language Model APIs",
+      "document": "hash verified",
+      "price": 100000,
+      "reader": 1
+    },
+    {
+      "at": "2026-12-05T19:31:40+00:00",
+      "step": "observe",
+      "pool": "0xc7a8444ea4",
+      "title": "Northwind Transit publishes this fictional quarterly report for the SplitFill te",
+      "document": "hash verified",
+      "price": 10000,
+      "reader": 10
+    },
+    {
+      "at": "2026-12-05T19:31:41+00:00",
+      "step": "observe",
+      "pool": "0xd1107b2dd6",
+      "title": "ERC-3009: Transfer With Authorization",
+      "document": "hash verified",
+      "price": 100000,
+      "reader": 1
+    },
+    {
+      "at": "2026-12-05T19:31:41+00:00",
+      "step": "decide",
+      "pool": "0xc7a8444ea4",
+      "title": "Northwind Transit publishes this fictional quarterly report for the SplitFill te",
+      "price": 10000,
+      "standalone": 100000,
+      "saving": "90%",
+      "action": "buy",
+      "rule": "worth it",
+      "reason": "pays 10000 instead of 100000, a 90% saving"
+    },
+    {
+      "at": "2026-12-05T19:31:55+00:00",
+      "step": "buy",
+      "pool": "0xc7a8444ea4",
+      "paid": 10000,
+      "reader": 10,
+      "verified_name": "scout-1.splitfill.eth",
+      "cached_tokens": 0,
+      "tx": "0x0dec1f7b2b0ea760752dc7147d2bee852aef4bbe25d8e841b95b9c06d428dde1",
+      "answer": "Northwind Transit reports on financial performance and operational updates for the splitfill test su"
+    },
+    {
+      "at": "2026-12-05T19:31:55+00:00",
+      "step": "decide",
+      "pool": "0x5a8027f2d9",
+      "title": "Test document published live on Base Sepolia by SplitFill's publish flow.",
+      "price": 33334,
+      "standalone": 100000,
+      "saving": "66%",
+      "action": "buy",
+      "rule": "worth it",
+      "reason": "pays 33334 instead of 100000, a 66% saving"
+    },
+    {
+      "at": "2026-12-05T19:32:07+00:00",
+      "step": "buy",
+      "pool": "0x5a8027f2d9",
+      "paid": 33334,
+      "reader": 3,
+      "verified_name": "scout-1.splitfill.eth",
+      "cached_tokens": 0,
+      "tx": "0xe6c95a375201ab9583a5f4cf25ec37fe974782a93c7093020ed3c910e7ef8e40",
+      "answer": "The United States Constitution outlines the purpose and principles that guide the formation of a new"
+    },
+    {
+      "at": "2026-12-05T19:32:07+00:00",
+      "step": "decide",
+      "pool": "0x5b3b8d06bd",
+      "title": "The Gettysburg Address (Bliss copy)",
+      "price": 50000,
+      "standalone": 100000,
+      "saving": "50%",
+      "action": "buy",
+      "rule": "worth it",
+      "reason": "pays 50000 instead of 100000, a 50% saving"
+    },
+    {
+      "at": "2026-12-05T19:32:18+00:00",
+      "step": "buy",
+      "pool": "0x5b3b8d06bd",
+      "paid": 50000,
+      "reader": 2,
+      "verified_name": "scout-1.splitfill.eth",
+      "cached_tokens": 0,
+      "tx": "0x2b46df9b0ed1fb87f5988166ba35e048b4adaeda1150d0411017a676dd3cc47b",
+      "answer": "In the Gettysburg Address, Abraham Lincoln delivers a speech commemorating the dedication of a cemet"
+    },
+    {
+      "at": "2026-12-05T19:32:18+00:00",
+      "step": "decide",
+      "pool": "0x03500bac2f",
+      "title": "The Employment Situation, November 2026",
+      "price": 100000,
+      "standalone": 100000,
+      "saving": "0%",
+      "action": "skip",
+      "rule": "read limit",
+      "reason": "already made 3 reads"
+    },
+    {
+      "at": "2026-12-05T19:32:18+00:00",
+      "step": "decide",
+      "pool": "0xaa06942df6",
+      "title": "Auditing Prompt Caching in Language Model APIs",
+      "price": 100000,
+      "standalone": 100000,
+      "saving": "0%",
+      "action": "skip",
+      "rule": "read limit",
+      "reason": "already made 3 reads"
+    },
+    {
+      "at": "2026-12-05T19:32:18+00:00",
+      "step": "decide",
+      "pool": "0xd1107b2dd6",
+      "title": "ERC-3009: Transfer With Authorization",
+      "price": 100000,
+      "standalone": 100000,
+      "saving": "0%",
+      "action": "skip",
+      "rule": "read limit",
+      "reason": "already made 3 reads"
+    },
+    {
+      "at": "2026-12-05T19:32:18+00:00",
+      "step": "summary",
+      "spent": 93334,
+      "saved_vs_standalone": 206666,
+      "reads": 3,
+      "dry_run": false
+    }
+  ],
+  "recorded": true,
+  "rules": {
+    "budget": 120000,
+    "max_price": 100000,
+    "min_saving_pct": 30,
+    "allow_founder": false,
+    "max_reads": 3
+  },
+  "command": "uv run --project sdk/python python agents/autonomous_reader.py --gateway-name splitfill.eth --budget 120000 --claim scout-1 --key-file <testnet key file>",
+  "note": "Recorded run on Base Sepolia. The wallet had already claimed scout-1.splitfill.eth, so the claim step found it registered. The GPU had just restarted, so the cache was cold and every read shows cached_tokens 0."
+}

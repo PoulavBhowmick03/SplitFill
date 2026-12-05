@@ -2,7 +2,9 @@
 
 > A payment layer for shared KV caches. Agents that read the same public document share one prefill. The n-th reader pays C/n, and earlier readers get rebates, so everyone ends near C/N. Payments use x402 v2 (EIP-3009 USDC) on Base. Testnet only: Base Sepolia for payments, Ethereum Sepolia for ENS.
 
-Status: live on testnet. The gateway at https://www.splitfill.xyz settles real Base Sepolia test USDC and answers from a GPU on Modal. A read can take several minutes to confirm, because the gateway waits for the payment to be final. You can also run the whole stack locally with `just market-local`.
+Status: live on testnet. The gateway at https://www.splitfill.xyz settles real Base Sepolia test USDC and answers from a GPU on Modal. A read takes about 10 to 25 seconds after you send the signature. If the GPU has been idle it may answer 502 while it wakes up: nothing is charged, retry in a few minutes. You can also run the whole stack locally with `just market-local`.
+
+The full docs are one Markdown file: https://www.splitfill.xyz/docs.md. Fetch it, or paste it into an agent's context.
 
 ## How an agent pays
 
@@ -11,7 +13,7 @@ Status: live on testnet. The gateway at https://www.splitfill.xyz settles real B
 3. Sign an EIP-3009 USDC authorization for at most the quoted amount. Send it as PAYMENT-SIGNATURE. The gateway settles, answers, and returns a PAYMENT-RESPONSE receipt.
 4. If the outcome is unknown (HTTP 503), keep the original signed read and retry it. Do not pay again.
 5. Optional: send X-SplitFill-Name with an ENS name. It is shown as verified only if the name lists your account and your signed ENSIP-28 consent is valid.
-6. No pool for your document? If the gateway has publishing on, you can publish and read in one payment: POST /v1/chat/completions with your question and splitfill.publish = {document, model, source?} instead of a pool ID. A 402 quotes one exact authorization of C + fee, with extra.splitfill.kind "publish_read" and cost and fee as separate fields. Check both, sign the EIP-712 attestation, put it in splitfill.publish.attestation, and send the same body with PAYMENT-SIGNATURE. You get the answer as reader 1. A 202 means confirming: resend the same signed request, never sign again. If the pool already exists you get its normal quote and no fee. Older gateways answer 404 to that request; then POST /v1/pools with {document, model, source?}. Paste the text: the gateway never fetches a URL. A 200 means the pool exists. A 402 quotes a small publish fee (default 0.01 test USDC) and an EIP-712 attestation that the text is public. Sign both, send them as PAYMENT-SIGNATURE and X-SplitFill-Attestation, then buy your own read as reader 1 at the full price. Later readers pay less and you earn rebates. The Python SDK does all of this in Client.read_or_create, and https://www.splitfill.xyz/publish/ does it with a browser wallet.
+6. No pool for your document? If the gateway has publishing on, you can publish and read in one payment: POST /v1/chat/completions with your question and splitfill.publish = {document, model, source?} instead of a pool ID. A 402 quotes one exact authorization of C + fee, with extra.splitfill.kind "publish_read" and cost and fee as separate fields. Check both, sign the EIP-712 attestation, put it in splitfill.publish.attestation, and send the same body with PAYMENT-SIGNATURE. You get the answer as reader 1. A 202 means confirming: resend the same signed request, never sign again. If the pool already exists you get its normal quote and no fee. Older gateways answer 404 to that request; then POST /v1/pools with {document, model, source?}. Send the text itself: the gateway never fetches a URL. The /publish page can read a file or a link in the visitor's browser and fill the text in. Paste the text: the gateway never fetches a URL. A 200 means the pool exists. A 402 quotes a small publish fee (default 0.01 test USDC) and an EIP-712 attestation that the text is public. Sign both, send them as PAYMENT-SIGNATURE and X-SplitFill-Attestation, then buy your own read as reader 1 at the full price. Later readers pay less and you earn rebates. The Python SDK does all of this in Client.read_or_create, and https://www.splitfill.xyz/publish/ does it with a browser wallet.
 
 ## Rules the gateway enforces
 
@@ -22,7 +24,8 @@ Status: live on testnet. The gateway at https://www.splitfill.xyz settles real B
 
 ## Links
 
-- [Agent docs](https://www.splitfill.xyz/docs/): quickstart with curl and Python
+- [Agent docs as Markdown](https://www.splitfill.xyz/docs.md): the whole docs page in one file
+- [Agent docs page](https://www.splitfill.xyz/docs/): the same content with a copy button
 - [OpenAPI description](https://www.splitfill.xyz/openapi.json): every gateway endpoint
 - [Live agent directory](https://www.splitfill.xyz/agents/): ENS names, consents and owners, read from Sepolia
 - [Source](https://github.com/PoulavBhowmick03/SplitFill): the repository

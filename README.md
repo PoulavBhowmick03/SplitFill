@@ -216,12 +216,25 @@ The dashboard in `dashboard/` is a static Next.js site. It is dark first, and `?
 | `/market` | Pick a pool and buy a read. An x402 stepper (quote, sign, settle, receipt) follows the real purchase state, and toasts link to the transactions. | The live gateway's `/v1/pools`. If the gateway is down it shows an honest "unavailable" state. |
 | `/agents` | The ENS fleet: the gateway's records, the ERC-8004 link, and a card and profile per reader with consent and owner. | Read from Sepolia in the browser. The consent signature is re-checked there. |
 | `/pool` | A recorded 30-reader run: stats, replay, a rebate waterfall, measured latency, and an honest rent card. | Recorded runs, labelled as recorded. |
-| `/publish` | Paste a public document and a first question. The page shows its hash, the fee, the first read and the unreviewed label, signs the attestation and one payment of C + fee in your wallet, then opens the new pool in `/market` with your answer. Against a gateway without one-payment publishing it signs the fee alone. If the pool exists it links to it instead. | The live gateway's `POST /v1/chat/completions` and `POST /v1/pools`. |
-| `/docs` | An agent quickstart with curl and Python, `llms.txt` and `openapi.json`. | The snippets are checked against the SDK by `pnpm test`. |
+| `/publish` | Upload a text file, read a link, or paste a public document, and add a first question. Your browser reads the file or the link, and SplitFill never fetches it. The page shows its hash, the fee, the first read and the unreviewed label, signs the attestation and one payment of C + fee in your wallet, then opens the new pool in `/market` with your answer. Against a gateway without one-payment publishing it signs the fee alone. If the pool exists it links to it instead. | The live gateway's `POST /v1/chat/completions` and `POST /v1/pools`. |
+| `/docs` | Docs for agents with a **Copy this page for an agent** button. The page, `/docs.md` and the copy button all come from `dashboard/public/docs.md`, so they cannot drift. | The Python snippets are checked against the SDK, and every endpoint in `AGENTS.md` must appear, by `pnpm test`. |
 
 Screenshots are not committed. To make them, serve `dashboard/out` with any static server and drive Chrome at 1440 and 390 pixels wide. An axe-core pass over every page in both themes and both widths reported no remaining violations when this tour was written.
 
 The `/claim` page lets a connected wallet claim a `<label>.splitfill.eth` subname with its own signed consent. The registrar service is live on Ethereum Sepolia (docs/ens-identity.md, section 15). Each wallet may claim one name.
+
+## Autonomous reader
+
+`agents/autonomous_reader.py` is a buyer that decides for itself. Give it a gateway ENS name and a budget:
+
+```
+uv run --project sdk/python python agents/autonomous_reader.py \
+  --gateway-name splitfill.eth --budget 120000 --dry-run
+```
+
+It resolves the gateway and its payTo from ENS, checks every document against its content hash, takes a free quote on each pool, and compares it with the standalone price. Plain rules then decide: a price ceiling, a total budget, a minimum saving, no seat as the first reader unless allowed, and a read limit. It prints why for every decision and can write the trace with `--trace`. `--claim <label>` has its wallet sign an ENSIP-28 consent and register `<label>.splitfill.eth` first, so receipts show a verified name. `--dry-run` decides and signs nothing. A recorded live run is on the Agents page, and the evidence is in `docs/base-sepolia.md`.
+
+Run `just preflight` before a demo. It checks the gateway, the facilitator's gas, the operator's gas, MCP, the dashboard and ENS, and the GPU when `VLLM_URL` and `VLLM_API_KEY` are set.
 
 ## Ecosystem integrations
 

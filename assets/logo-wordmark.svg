@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="48" viewBox="0 0 240 48" fill="none">
+  <rect x="2" y="6" width="36" height="36" rx="8" fill="#13151B" stroke="#262A36" stroke-width="1.5" />
+  <rect x="9" y="13" width="9" height="22" rx="2.5" fill="#12D890" />
+  <rect x="21" y="13" width="10" height="9.5" rx="2.5" fill="#F4F4F5" />
+  <rect x="21" y="25.5" width="10" height="9.5" rx="2.5" fill="#F59E0B" />
+  <text x="50" y="31" fill="#F4F4F5" font-family="Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" letter-spacing="-0.6">SplitFill</text>
+  <rect x="148" y="15" width="76" height="20" rx="10" fill="rgba(245, 158, 11, 0.12)" stroke="rgba(245, 158, 11, 0.4)" stroke-width="1" />
+  <text x="186" y="29" text-anchor="middle" fill="#F59E0B" font-family="Geist Mono, ui-monospace, monospace" font-size="11" font-weight="500">SEPOLIA</text>
+</svg>

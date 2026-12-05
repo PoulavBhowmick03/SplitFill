@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <radialGradient id="amberWash" cx="50%" cy="0%" r="75%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#0B0C0F" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="#0B0C0F" />
+  <rect width="1200" height="630" fill="url(#amberWash)" />
+
+  <!-- Top Brand Lockup -->
+  <rect x="72" y="64" width="40" height="40" rx="9" fill="#13151B" stroke="#262A36" stroke-width="1.5" />
+  <rect x="80" y="72" width="10" height="24" rx="2.5" fill="#12D890" />
+  <rect x="93" y="72" width="11" height="10.5" rx="2.5" fill="#F4F4F5" />
+  <rect x="93" y="85.5" width="11" height="10.5" rx="2.5" fill="#F59E0B" />
+  <text x="128" y="92" fill="#F4F4F5" font-family="Geist, -apple-system, sans-serif" font-size="24" font-weight="600" letter-spacing="-0.6">SplitFill</text>
+
+  <!-- Network Pill -->
+  <rect x="72" y="148" width="292" height="32" rx="16" fill="rgba(245, 158, 11, 0.10)" stroke="rgba(245, 158, 11, 0.35)" />
+  <circle cx="92" cy="164" r="4" fill="#F59E0B" />
+  <text x="106" y="168" fill="#F59E0B" font-family="Geist Mono, monospace" font-size="13">Base Sepolia · Ethereum Sepolia ENS</text>
+
+  <!-- Hero Title & Sub -->
+  <text x="72" y="256" fill="#F4F4F5" font-family="Geist, -apple-system, sans-serif" font-size="56" font-weight="600" letter-spacing="-1.6">Split the cost of</text>
+  <text x="72" y="320" fill="#F4F4F5" font-family="Geist, -apple-system, sans-serif" font-size="56" font-weight="600" letter-spacing="-1.6">shared inference.</text>
+
+  <text x="72" y="378" fill="#9CA3AF" font-family="Geist, -apple-system, sans-serif" font-size="20">Agents querying the same public document share one KV-cache prefill.</text>
+  <text x="72" y="408" fill="#9CA3AF" font-family="Geist, -apple-system, sans-serif" font-size="20">Reader n pays C/n, and earlier readers claim rebates onchain.</text>
+
+  <!-- Proof Chips -->
+  <rect x="72" y="466" width="236" height="68" rx="8" fill="#13151B" stroke="#262A36" />
+  <text x="92" y="492" fill="#9CA3AF" font-family="Geist, sans-serif" font-size="13">Warm TTFT speedup</text>
+  <text x="92" y="518" fill="#12D890" font-family="Geist Mono, monospace" font-size="20" font-weight="600">16.8x faster</text>
+
+  <rect x="328" y="466" width="276" height="68" rx="8" fill="#13151B" stroke="#262A36" />
+  <text x="348" y="492" fill="#9CA3AF" font-family="Geist, sans-serif" font-size="13">Net cost at 30 readers</text>
+  <text x="348" y="518" fill="#12D890" font-family="Geist Mono, monospace" font-size="20" font-weight="600">0.003334 USDC</text>
+
+  <!-- Right Curve Card -->
+  <rect x="668" y="138" width="460" height="396" rx="12" fill="#13151B" stroke="#262A36" stroke-width="1.5" />
+  <text x="700" y="178" fill="#9CA3AF" font-family="Geist, sans-serif" font-size="14">Solo prefill</text>
+  <text x="700" y="206" fill="#F59E0B" font-family="Geist Mono, monospace" font-size="20" font-weight="600">0.100000</text>
+  <text x="1096" y="178" text-anchor="end" fill="#9CA3AF" font-family="Geist, sans-serif" font-size="14">Drop at 12 readers</text>
+  <text x="1096" y="206" text-anchor="end" fill="#12D890" font-family="Geist Mono, monospace" font-size="20" font-weight="600">-91.7%</text>
+  <line x1="668" y1="228" x2="1128" y2="228" stroke="#202430" />
+
+  <!-- Bars -->
+  <rect x="704" y="266" width="24" height="200" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="704" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="736" y="366" width="24" height="100" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="736" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="768" y="399" width="24" height="67" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="768" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="800" y="416" width="24" height="50" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="800" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="832" y="426" width="24" height="40" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="832" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="864" y="433" width="24" height="33" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="864" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="896" y="437" width="24" height="29" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="896" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="928" y="441" width="24" height="25" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="928" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="960" y="444" width="24" height="22" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="960" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="992" y="446" width="24" height="20" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="992" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="1024" y="448" width="24" height="18" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="1024" y="449" width="24" height="17" rx="2" fill="#12D890" />
+  <rect x="1056" y="449" width="24" height="17" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.55)" />
+  <rect x="1056" y="449" width="24" height="17" rx="2" fill="#12D890" />
+
+  <line x1="700" y1="449" x2="1096" y2="449" stroke="#12D890" stroke-width="1.5" stroke-dasharray="5 5" />
+  <text x="700" y="504" fill="#8B92A0" font-family="Geist Mono, monospace" font-size="13">x402 USDC · RebateVault.sol</text>
+</svg>
