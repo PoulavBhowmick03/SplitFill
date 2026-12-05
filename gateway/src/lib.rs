@@ -100,6 +100,8 @@ pub struct Config {
     pool: Pool,
     database: PathBuf,
     upstream: Url,
+    /// Optional bearer key for a hosted inference endpoint. Sent only to `upstream`.
+    upstream_key: Option<String>,
     facilitator: Url,
     rpc: Url,
     vault: String,
@@ -204,6 +206,7 @@ impl Config {
                 .unwrap_or_else(|_| "splitfill.sqlite3".into())
                 .into(),
             upstream: parse_url("VLLM_URL")?,
+            upstream_key: env::var("VLLM_API_KEY").ok().filter(|key| !key.is_empty()),
             facilitator: loopback_url("SPLITFILL_FACILITATOR_URL")?,
             rpc,
             vault,
@@ -260,6 +263,8 @@ fn loopback_url(key: &str) -> Result<Url, BoxError> {
 struct App {
     config: Config,
     client: Client,
+    /// Talks to the inference host only. Carries its bearer key, if any.
+    upstream_client: Client,
     ledger: Mutex<Ledger>,
     residency: Option<Arc<residency::Observer>>,
     fees: Arc<StdMutex<fees::FeeHistory>>,
@@ -284,13 +289,31 @@ pub async fn router(config: Config) -> Result<Router, BoxError> {
         .with_state(app))
 }
 
-async fn build_app(config: Config) -> Result<Arc<App>, BoxError> {
-    let client = Client::builder()
+/// The gateway's HTTP client. A bearer key becomes a sensitive default header, and
+/// redirects are off so the key can never follow a redirect to another host.
+fn http_client(bearer: Option<&str>) -> Result<Client, BoxError> {
+    let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()?;
+        .no_proxy();
+    if let Some(key) = bearer {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| "VLLM_API_KEY is not a valid header value")?;
+        value.set_sensitive(true);
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+        builder = builder.default_headers(headers);
+    }
+    Ok(builder.build()?)
+}
+
+async fn build_app(config: Config) -> Result<Arc<App>, BoxError> {
+    let client = http_client(None)?;
+    let upstream_client = match &config.upstream_key {
+        Some(key) => http_client(Some(key))?,
+        None => client.clone(),
+    };
     if config.facilitated {
         let response: Value = client
             .post(config.rpc.clone())
@@ -311,7 +334,7 @@ async fn build_app(config: Config) -> Result<Arc<App>, BoxError> {
     }
     let ledger = Ledger::open(&config.database, &config)?;
     let residency = if let Some(endpoint) = &config.kv_events {
-        let tokens = tokenize_public_prefix(&client, &config).await?;
+        let tokens = tokenize_public_prefix(&upstream_client, &config).await?;
         Some(Arc::new(residency::Observer::connect(
             endpoint,
             config.kv_topic.clone(),
@@ -337,7 +360,7 @@ async fn build_app(config: Config) -> Result<Arc<App>, BoxError> {
     let accepting = Arc::new(AtomicBool::new(true));
     fees::start_sampling(
         &fees,
-        client.clone(),
+        upstream_client.clone(),
         config.upstream.join("metrics")?,
         config.fee_interval,
         residency.clone(),
@@ -350,6 +373,7 @@ async fn build_app(config: Config) -> Result<Arc<App>, BoxError> {
     let app = Arc::new(App {
         config,
         client,
+        upstream_client,
         ledger: Mutex::new(ledger),
         residency,
         fees,
@@ -726,12 +750,12 @@ fn result(receipt: Receipt) -> Result<Response, ApiError> {
 }
 
 async fn post_json(
-    app: &App,
+    client: &Client,
     base: &Url,
     route: &str,
     body: &Value,
 ) -> Result<Value, reqwest::Error> {
-    app.client
+    client
         .post(format!("{}{route}", base.as_str()))
         .json(body)
         .send()
@@ -837,7 +861,7 @@ async fn chat(
         }
         if config.facilitated {
             let body = facilitator_request(authorization, &authorization.payload["accepted"]);
-            let response = post_json(&app, &config.facilitator, "reconcile", &body)
+            let response = post_json(&app.client, &config.facilitator, "reconcile", &body)
                 .await
                 .map_err(|_| pending())?;
             if response["settlementStatus"] == "expired_unpaid" {
@@ -945,9 +969,14 @@ async fn chat(
     }
 
     let facilitator_body = facilitator_request(&payment, &requirements);
-    let verification = post_json(&app, &config.facilitator, "verify", &facilitator_body)
-        .await
-        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "payment verification unavailable"))?;
+    let verification = post_json(
+        &app.client,
+        &config.facilitator,
+        "verify",
+        &facilitator_body,
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "payment verification unavailable"))?;
     if verification["isValid"] != true
         || !verification["payer"]
             .as_str()
@@ -997,9 +1026,14 @@ async fn chat(
         json!(document_with_reference(&config.pool.document, &reference));
     let residency = app.residency.as_ref().map(|observer| observer.residency());
     let inference_started = Instant::now();
-    let mut output = post_json(&app, &config.upstream, "v1/chat/completions", &request)
-        .await
-        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "inference unavailable"))?;
+    let mut output = post_json(
+        &app.upstream_client,
+        &config.upstream,
+        "v1/chat/completions",
+        &request,
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "inference unavailable"))?;
     if !output["choices"].is_array() {
         return Err(ApiError(
             StatusCode::BAD_GATEWAY,
@@ -1036,9 +1070,14 @@ async fn chat(
     if async_requested {
         return operations::accepted(&app, &payment);
     }
-    let settlement = post_json(&app, &config.facilitator, "settle", &facilitator_body)
-        .await
-        .map_err(|_| pending())?;
+    let settlement = post_json(
+        &app.client,
+        &config.facilitator,
+        "settle",
+        &facilitator_body,
+    )
+    .await
+    .map_err(|_| pending())?;
     if config.facilitated {
         let confirmed =
             confirmed_facilitated(&app, &payment, index, &amount.to_string(), &settlement).await?;
@@ -1236,6 +1275,47 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn upstream_key_is_sent_to_the_inference_host_only() {
+        use axum::{Router, routing::get};
+        use tokio::net::TcpListener;
+
+        let app = Router::new().route(
+            "/echo",
+            get(|headers: HeaderMap| async move {
+                headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("none")
+                    .to_owned()
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("http://{addr}/echo");
+
+        // The client for the inference host carries the key.
+        let upstream = http_client(Some("secret-key")).unwrap();
+        let sent = upstream
+            .get(&url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(sent, "Bearer secret-key");
+
+        // The client for the facilitator and RPC never does.
+        let plain = http_client(None).unwrap();
+        let sent = plain.get(&url).send().await.unwrap().text().await.unwrap();
+        assert_eq!(sent, "none");
+
+        // A key that cannot be a header value is refused at startup.
+        assert!(http_client(Some("bad\nkey")).is_err());
+    }
+
     #[test]
     fn pooled_request_uses_only_server_cache_controls() {
         let url = Url::parse("http://127.0.0.1/").unwrap();
@@ -1243,6 +1323,7 @@ mod tests {
             pool: Pool::new("mock".into(), b"test", 100).unwrap(),
             database: ":memory:".into(),
             upstream: url.clone(),
+            upstream_key: None,
             facilitator: url.clone(),
             rpc: url.clone(),
             resource: url,

@@ -14,12 +14,26 @@ Supply a real vLLM URL that the Fly machine can reach. For cache observation and
 | `SPLITFILL_RPC_URL`, `SPLITFILL_REGISTRY`, `SPLITFILL_VAULT`, `SPLITFILL_PAY_TO` | Base Sepolia deployment and operator |
 | `SPLITFILL_OPERATOR_KEYSTORE_BASE64`, `SPLITFILL_OPERATOR_PASSWORD` | Fly secrets for the encrypted testnet signer and its password |
 | `SPLITFILL_SALT_SECRET`, `SPLITFILL_MARKET_ADMIN_TOKEN` | Separate random values with at least 32 bytes each |
-| `VLLM_URL`, `VLLM_KV_EVENTS` | Inference URL and optional private event endpoint |
+| `VLLM_URL`, `VLLM_API_KEY`, `VLLM_KV_EVENTS` | Inference URL, the optional bearer key for a hosted endpoint, and the optional private event endpoint |
 | `SPLITFILL_PREFIX_COST` | Exact prefix price in test USDC base units |
 
 Preserve the salt secret across releases. It identifies the cache namespace and is part of the ledger fingerprint. Keep the keystore and the gateway and bridge journals on restricted storage. Treat a queued authorization as sensitive until the operation settles or expires.
 
 When provisioning is authorized, create a volume named `splitfill_data` in the machine region. Deploy one machine with `fly deploy --config deploy/fly/fly.toml --ha=false`. Check the Fly origin, then check `/v1/pools` on Vercel. Publish only public documents with the [operator workflow](market-pilot.md).
+
+## Inference on Modal
+
+Modal runs the same vLLM engine as `serving/vllm-gpu.sh`: the pinned image, Qwen2.5 1.5B at a fixed revision, prefix caching and prompt token details on. The gateway needs one replica that stays warm, because the prefix cache lives in that replica. `serving/modal_vllm.py` pins `min_containers=1` and `max_containers=1` for that reason, so a GPU runs until you stop the app.
+
+Hosted endpoints need a key, so the gateway sends `Authorization: Bearer $VLLM_API_KEY` to the inference host only. A separate client carries it, so it never reaches the facilitator or the RPC, and a test checks that. A key that cannot be a header value stops the gateway at startup.
+
+1. `uvx modal setup`, then `uvx modal secret create splitfill-vllm VLLM_API_KEY="$(cat ~/.splitfill/vllm-api-key)"`.
+2. `uvx modal deploy serving/modal_vllm.py`. Modal prints the endpoint URL.
+3. `fly secrets set -a splitfill-market-api VLLM_URL=<that URL>`. The matching `VLLM_API_KEY` is already staged.
+4. Check the endpoint with `curl -H "Authorization: Bearer $(cat ~/.splitfill/vllm-api-key)" <URL>/v1/models`. `just gpu-smoke` does not send the key header, so it will not work against it. Then run the market operator workflow with `--model splitfill-a`.
+5. When the demo is over, `uvx modal app stop splitfill-vllm`.
+
+KV cache events are not exposed on Modal, so leave `VLLM_KV_EVENTS` unset. The ledger stays the source of truth for cache hits, and rent needs the events, so keep rent off. The Modal app and the deployment steps were written against Modal 1.7.0's `@app.server` signature but have not been run against a real account yet.
 
 ## Resume a paid read
 

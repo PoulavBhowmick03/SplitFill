@@ -105,7 +105,7 @@ async fn reconcile(app: &App) -> Result<(), ApiError> {
     let body = facilitator_request(&payment, &payment.payload["accepted"]);
     // The bridge records this authorization before contacting the external facilitator.
     // Repeating settle resumes that operation, or starts it if the previous call never arrived.
-    let response = post_json(app, &app.config.facilitator, "settle", &body)
+    let response = post_json(&app.client, &app.config.facilitator, "settle", &body)
         .await
         .map_err(|_| pending())?;
     if response["settlementStatus"] == "expired_unpaid" {

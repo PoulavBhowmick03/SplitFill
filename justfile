@@ -121,3 +121,11 @@ e2e-ens: setup build
 ens-check name="splitfill.eth":
     cd ens && pnpm check {{name}}
 
+# Run the inference engine on Modal. Needs `uvx modal setup` and the splitfill-vllm secret first.
+modal-deploy:
+    uvx modal deploy serving/modal_vllm.py
+
+# Stop the always-warm GPU when the demo is over.
+modal-stop:
+    uvx modal app stop splitfill-vllm
+

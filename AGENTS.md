@@ -36,7 +36,7 @@ The simulator uses 16-token cache blocks, salt scoping, and synthetic KV events.
 
 ## Environment
 
-Never commit secrets. `.env` is gitignored. Only testnet keys in development. Variables: `SPLITFILL_CHAIN_ID`, `SPLITFILL_RPC_URL`, `SPLITFILL_USDC`, `SPLITFILL_FACILITATOR_URL`, `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `SPLITFILL_OPERATOR_KEY`, `SPLITFILL_PAY_TO`, `SPLITFILL_VAULT`, `SPLITFILL_REGISTRY`, `VLLM_URL`, `VLLM_KV_EVENTS`, `SPLITFILL_SALT_SECRET`.
+Never commit secrets. `.env` is gitignored. Only testnet keys in development. Variables: `SPLITFILL_CHAIN_ID`, `SPLITFILL_RPC_URL`, `SPLITFILL_USDC`, `SPLITFILL_FACILITATOR_URL`, `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET`, `SPLITFILL_OPERATOR_KEY`, `SPLITFILL_PAY_TO`, `SPLITFILL_VAULT`, `SPLITFILL_REGISTRY`, `VLLM_URL`, `VLLM_API_KEY`, `VLLM_KV_EVENTS`, `SPLITFILL_SALT_SECRET`.
 
 Verified constants:
 - Base Sepolia chain 84532, USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, RPC `https://sepolia.base.org`.
