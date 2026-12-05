@@ -16,6 +16,15 @@ type Pool = {
   epoch: number;
   readers_bucket?: string;
   cache_status?: string;
+  /** Present only for pools a user published through POST /v1/pools. */
+  published_by?: Publisher;
+};
+type Publisher = {
+  address: string;
+  name?: string | null;
+  source?: string | null;
+  label: string;
+  reviewed: false;
 };
 type Quote = {
   prefix_price: string;
@@ -300,10 +309,12 @@ export function Market() {
             {pools.map((item) => (
               <option key={item.pool_id} value={item.pool_id}>
                 {label(item)} · Epoch {item.epoch}
+                {item.published_by ? " · unreviewed" : ""}
               </option>
             ))}
           </select>
           <div className="market-meta">
+            {pool.published_by && <span className="badge warn">Unreviewed</span>}
             <span className="badge">Epoch {pool.epoch}</span>
             {pool.readers_bucket && (
               <span className="badge">{pool.readers_bucket} readers</span>
@@ -316,6 +327,7 @@ export function Market() {
               </span>
             )}
           </div>
+          {pool.published_by && <PublishedBy publisher={pool.published_by} />}
         </div>
 
         <DocumentPreview
@@ -537,5 +549,25 @@ export function Market() {
         </section>
       )}
     </div>
+  );
+}
+
+/** User-published pools say who published them and that nobody reviewed the text. */
+function PublishedBy({ publisher }: { publisher: Publisher }) {
+  const who =
+    publisher.name ??
+    `${publisher.address.slice(0, 6)}…${publisher.address.slice(-4)}`;
+  return (
+    <p className="field-hint publisher-note">
+      Published by <code title={publisher.address}>{who}</code>, unreviewed.
+      The publisher signed that this text is public. Nothing checks that.
+      {publisher.source && (
+        <>
+          {" "}
+          Source given by the publisher, not checked:{" "}
+          <span className="publisher-source">{publisher.source}</span>
+        </>
+      )}
+    </p>
   );
 }

@@ -11,13 +11,14 @@ Status: live on testnet. The gateway at https://www.splitfill.xyz settles real B
 3. Sign an EIP-3009 USDC authorization for at most the quoted amount. Send it as PAYMENT-SIGNATURE. The gateway settles, answers, and returns a PAYMENT-RESPONSE receipt.
 4. If the outcome is unknown (HTTP 503), keep the original signed read and retry it. Do not pay again.
 5. Optional: send X-SplitFill-Name with an ENS name. It is shown as verified only if the name lists your account and your signed ENSIP-28 consent is valid.
+6. No pool for your document? If the gateway has publishing on, POST /v1/pools with {document, model, source?}. Paste the text: the gateway never fetches a URL. A 200 means the pool exists. A 402 quotes a small publish fee (default 0.01 test USDC) and an EIP-712 attestation that the text is public. Sign both, send them as PAYMENT-SIGNATURE and X-SplitFill-Attestation, then buy your own read as reader 1 at the full price. Later readers pay less and you earn rebates.
 
 ## Rules the gateway enforces
 
 - It overwrites cache_salt and priority and strips kv_transfer_params. Do not send them.
 - One non-streaming question per request.
 - Public reader counts are bucketed (0, 1, 2-4, 5-16, 17+) and delayed.
-- Only public documents are pooled.
+- Only public documents are pooled. Nothing proves a user-published document is public: such pools say published_by with reviewed: false, and their full text is readable by anyone.
 
 ## Links
 
