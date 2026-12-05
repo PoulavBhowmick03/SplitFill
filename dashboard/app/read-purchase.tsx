@@ -744,6 +744,9 @@ export function ReadPurchase({
                   ? "Refresh price"
                   : "Review price"}
             </button>
+            {!busy && !question.trim() && (
+              <span className="field-hint">Type a question to review the price.</span>
+            )}
           </div>
         </form>
       )}

@@ -433,3 +433,9 @@
     white-space: normal;
   }
 }
+
+.field-hint a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
