@@ -10,6 +10,8 @@ import threading
 from contextlib import ExitStack
 from pathlib import Path
 
+import sys
+
 import httpx
 from splitfill import canonical_document, pool_id
 from eth_account import Account
@@ -18,6 +20,14 @@ from eth_hash.auto import keccak
 from facilitated_demo import provider, serve
 from local_chain import COST, ROOT, LocalChain, port, stop, wait_http
 from serving.facilitated_settlement import Settings, Settlement
+
+# Real public documents. Sources and licences: fixtures/docs/README.md.
+DOCUMENTS = (
+    "eip-3009",
+    "arxiv-2502.07776",
+    "gettysburg-address",
+    "bls-employment-situation-2026-11",
+)
 
 
 def main() -> None:
@@ -28,6 +38,11 @@ def main() -> None:
         "--url", help="Use a loopback vLLM service instead of the simulator"
     )
     parser.add_argument("--model", default="splitfill-a")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Publish the documents, check that each pool serves its text, and exit",
+    )
     args = parser.parse_args()
     if args.url:
         upstream = httpx.URL(args.url)
@@ -108,32 +123,49 @@ def main() -> None:
             env.pop(name, None)
         gateway = start(str(ROOT / "target/debug/splitfill-gateway"), env=env)
         wait_http(private_url + "/healthz")
+        # Publish with the operator tool, the same path the owner uses on testnet.
+        password = secrets.token_urlsafe(24)
+        (state / "operator.json").write_text(
+            json.dumps(Account.encrypt(operator.key, password))
+        )
+        (state / "operator.password").write_text(password + "\n")
+        operator_env = {
+            **os.environ,
+            "SPLITFILL_RPC_URL": chain.rpc,
+            "SPLITFILL_REGISTRY": chain.registry,
+            "SPLITFILL_OPERATOR_GATEWAY": private_url,
+            "SPLITFILL_MARKET_ADMIN_TOKEN": admin,
+            "SPLITFILL_OPERATOR_KEYSTORE": str(state / "operator.json"),
+            "SPLITFILL_OPERATOR_PASSWORD_FILE": str(state / "operator.password"),
+        }
         pools = []
-        documents = {}
-        for name in ("alder", "vale"):
-            document = canonical_document(
-                (ROOT / "fixtures/docs" / f"market-{name}.txt").read_text()
+        for name in DOCUMENTS:
+            path = ROOT / "fixtures/docs" / f"{name}.txt"
+            subprocess.run(
+                [sys.executable, "-m", "serving.market_operator", model, str(path)],
+                cwd=ROOT,
+                env=operator_env,
+                stdout=log,
+                stderr=log,
+                check=True,
+                timeout=120,
             )
+            document = canonical_document(path.read_text())
             identity = pool_id(model, document)
-            content = "0x" + keccak(document.encode()).hex()
-            chain.send(
-                chain.registry,
-                "register(bytes32,bytes32,string,string)",
-                identity,
-                content,
-                "data:text/plain," + document,
-                model,
-            )
-            chain.send(chain.registry, "startEpoch(bytes32)", identity)
-            httpx.post(
-                private_url + "/v1/operator/pools",
-                json={"document": document, "model": model, "epoch": 1},
-                headers={"Authorization": "Bearer " + admin},
-                timeout=20,
-                trust_env=False,
-            ).raise_for_status()
+            served = httpx.get(
+                f"{private_url}/v1/pools/{identity}/document", trust_env=False
+            ).json()
+            if served["document"] != document or served["content_hash"] != (
+                "0x" + keccak(document.encode()).hex()
+            ):
+                raise RuntimeError(f"{name} is not served as published")
             pools.append(identity)
-            documents[identity] = f"{name.title()} County transit report"
+        listed = httpx.get(f"{private_url}/v1/pools", trust_env=False).json()
+        if sorted(pool["pool_id"] for pool in listed["pools"]) != sorted(pools):
+            raise RuntimeError("discovery does not list every published pool")
+        if args.check:
+            print(f"Published and checked {len(pools)} public documents", flush=True)
+            return
 
         config = {
             "network": "eip155:31337",
@@ -144,7 +176,6 @@ def main() -> None:
             "dashboard": base,
             "vault": chain.vault,
             "pools": pools,
-            "documents": documents,
             "buyers": chain.accounts[1:],
         }
         (state / "local-market.json").write_text(json.dumps(config, indent=2))

@@ -30,16 +30,18 @@ Run the operator command for a public UTF-8 document. It registers the canonical
 
 ```sh
 uv run --project sdk/python --locked python -m serving.market_operator \
-  splitfill-a fixtures/docs/market-alder.txt
+  splitfill-a fixtures/docs/eip-3009.txt
 ```
+
+The real public samples are `eip-3009.txt`, `arxiv-2502.07776.txt`, `gettysburg-address.txt` and `bls-employment-situation-2026-11.txt` in `fixtures/docs/`. Their sources and licences are in [fixtures/docs/README.md](../fixtures/docs/README.md). `just market-local` publishes all four on a disposable Anvil chain with this same command. On Base Sepolia only the owner publishes, because each pool costs a `register` and a `startEpoch` transaction from the operator key.
 
 An independent buyer can find the pool by hash and model. Open the dashboard to compare the next pooled prefix charge with the standalone charge reference. Use the buyer command to buy a pooled read.
 
 ```sh
 uv run --project sdk/python --locked python -m agents.market_buy \
   --gateway "$SPLITFILL_PUBLIC_URL" --model splitfill-a \
-  --document fixtures/docs/market-alder.txt \
-  --question "How did bus ridership change?" --max-amount 10000 \
+  --document fixtures/docs/eip-3009.txt \
+  --question "Why does ERC-3009 use random nonces?" --max-amount 10000 \
   --operation /private/path/read-1.signed --wait 1800
 ```
 

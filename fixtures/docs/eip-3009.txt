@@ -1,0 +1,30 @@
+ERC-3009: Transfer With Authorization
+
+Abstract
+
+A set of functions to enable meta-transactions and atomic interactions with ERC-20 token contracts via signatures conforming to the EIP-712 typed message signing specification.
+
+This enables the user to:
+
+- delegate the gas payment to someone else,
+- pay gas in the token itself rather than in ETH,
+- perform one or more token transfers and other operations in a single atomic transaction,
+- transfer ERC-20 tokens to another address, and have the recipient submit the transaction,
+- batch multiple transactions with minimal overhead, and
+- create and perform multiple transactions without having to worry about them failing due to accidental nonce-reuse or improper ordering by the miner.
+
+Please note that this ERC does not apply to smart contract accounts, as the `transfer` and `approve`/`transferFrom` functions from the ERC-20 standards can directly be used.
+
+Motivation (excerpt)
+
+There is an existing spec, ERC-2612, that also allows meta-transactions, and it is encouraged that a contract implements both for maximum compatibility. The two primary differences between this spec and ERC-2612 are that:
+
+- ERC-2612 uses sequential nonces, but this uses random 32-byte nonces, and that
+- ERC-2612 relies on the ERC-20 `approve`/`transferFrom` ("ERC-20 allowance") pattern.
+
+The biggest issue with the use of sequential nonces is that it does not allow users to perform more than one transaction at a time without risking their transactions failing, because:
+
+- DApps may unintentionally reuse nonces that have not yet been processed in the blockchain.
+- Miners may process the transactions in the incorrect order.
+
+This can be especially problematic if the gas prices are very high and transactions often get queued up and remain unconfirmed for a long time. Non-sequential nonces allow users to create as many transactions as they want at the same time.
