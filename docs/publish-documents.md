@@ -32,6 +32,14 @@ The gateway computes the pool ID with the same function as `serving/market_opera
 
 The publisher then buys its own read through `POST /v1/chat/completions` as reader 1.
 
+## Clients
+
+The server stays simple. Clients compose the steps.
+
+- **Python SDK.** `Client.find_pool(document)` looks the text up and spends nothing. `Client.read_or_create(document, model, question, policy, key)` looks up, publishes if needed, then reads. It refuses a quote that names another document, builds the attestation from the text itself instead of trusting the gateway's template, and pays at most `policy.max_amount` for the fee and the read together. `bench/publish_demo.py` uses it for the second agent: one call that finds an existing pool and reads at C/2, and one call that publishes a new document and reads at C.
+- **MCP.** `find_pool` is a read-only tool, so it is on the public `/mcp`. `read_or_create` exists only in the local mode that can buy, with the same ENS-only gateway, required `max_amount` and session cap as `buy`. The public server gains no tool that spends money.
+- **Dashboard.** `/publish` takes pasted text, shows the byte count, the hash computed in the browser, the fee and the unreviewed label, then signs the attestation and the fee in the wallet and opens `/market/?pool=<id>`. It handles no wallet, wrong network, too large, already exists (with a link to buy), too little USDC for the fee, still confirming, and refusals from the gateway. It was checked on the local Anvil market at 1440 and 390 pixels in both themes, with a test wallet that signed a real publish through the local bridge.
+
 ### The attestation
 
 The wallet that pays the fee signs an EIP-712 message before any gas is spent:

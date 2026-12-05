@@ -215,6 +215,7 @@ The dashboard in `dashboard/` is a static Next.js site. It is dark first, and `?
 | `/market` | Pick a pool and buy a read. An x402 stepper (quote, sign, settle, receipt) follows the real purchase state, and toasts link to the transactions. | The live gateway's `/v1/pools`. If the gateway is down it shows an honest "unavailable" state. |
 | `/agents` | The ENS fleet: the gateway's records, the ERC-8004 link, and a card and profile per reader with consent and owner. | Read from Sepolia in the browser. The consent signature is re-checked there. |
 | `/pool` | A recorded 30-reader run: stats, replay, a rebate waterfall, measured latency, and an honest rent card. | Recorded runs, labelled as recorded. |
+| `/publish` | Paste a public document. The page shows its hash, the fee and the unreviewed label, signs the attestation and the fee in your wallet, then opens the new pool in `/market`. If the pool exists it links to it instead. | The live gateway's `POST /v1/pools`. Until the owner turns publishing on, the gateway answers that it is turned off. |
 | `/docs` | An agent quickstart with curl and Python, `llms.txt` and `openapi.json`. | The snippets are checked against the SDK by `pnpm test`. |
 
 Screenshots are not committed. To make them, serve `dashboard/out` with any static server and drive Chrome at 1440 and 390 pixels wide. An axe-core pass over every page in both themes and both widths reported no remaining violations when this tour was written.

@@ -712,7 +712,7 @@
     "/mcp": {
       "post": {
         "summary": "Read-only MCP server (JSON-RPC 2.0)",
-        "description": "Tools: find_gateway, list_pools, quote. The buy tool exists only in a local stdio server with a configured keystore. See docs/mcp.md.",
+        "description": "Tools: find_gateway, list_pools, find_pool, quote. The buy and read_or_create tools exist only in a local stdio server with a configured keystore. See docs/mcp.md.",
         "requestBody": {
           "required": true,
           "content": {
