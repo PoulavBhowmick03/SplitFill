@@ -165,7 +165,7 @@ pub(super) async fn router(mut template: Config, path: PathBuf) -> Result<Router
         .route("/v1/pools/{id}/document", get(document))
         .route("/v1/pools/{id}/rebate", get(rebate))
         .route("/v1/fees", get(fees))
-        .route(CHAT, post(read))
+        .route(CHAT, post(chat_or_publish))
         .route(super::operations::PATH, get(operation))
         .route("/v1/operator/status", get(operator_status))
         .route(
@@ -240,11 +240,17 @@ async fn publish(
     Json(listing): Json<Listing>,
 ) -> Result<Json<Value>, ApiError> {
     require_operator(&headers, &market.admin)?;
-    Ok(Json(add_listing(&market, listing).await?))
+    Ok(Json(add_listing(&market, listing, None).await?))
 }
 
 /// Add a registered pool epoch to the catalog. Shared by the operator and user publishing.
-async fn add_listing(market: &Market, listing: Listing) -> Result<Value, ApiError> {
+/// With `founder`, reader 1 already paid and is recorded in the vault: the new ledger
+/// records it before the pool is listed, so nobody else is ever quoted reader 1.
+async fn add_listing(
+    market: &Market,
+    listing: Listing,
+    founder: Option<&publish::Founder>,
+) -> Result<Value, ApiError> {
     let id = format!(
         "0x{}",
         hex::encode(hash_pool_id(&listing.model, &listing.document).map_err(catalog_error)?)
@@ -277,6 +283,9 @@ async fn add_listing(market: &Market, listing: Listing) -> Result<Value, ApiErro
         .map_err(catalog_error)?;
     let registry = market.template.registry.as_deref().ok_or_else(pending)?;
     validate_registry(&app, registry).await?;
+    if let Some(founder) = founder {
+        founder.record(&app).await?;
+    }
 
     let publisher = listing.publisher.clone();
     let mut listings = catalog.listings.clone();
@@ -548,6 +557,19 @@ async fn read(
         .ok_or_else(missing_pool)?;
     let app = market.select(id, quoted_epoch(&headers)?).await?;
     chat(State(app), headers, Json(body)).await
+}
+
+/// `POST /v1/chat/completions`. A request with `splitfill.publish` names its document
+/// instead of a pool: it publishes and reads in one payment, or reads an existing pool.
+async fn chat_or_publish(
+    State(market): State<Arc<Market>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    if body["splitfill"]["publish"].is_null() {
+        return read(State(market), headers, Json(body)).await;
+    }
+    publish::publish_read(market, headers, body).await
 }
 
 async fn operation(

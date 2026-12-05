@@ -173,6 +173,42 @@ impl Ledger {
         Ok(inserted == 1)
     }
 
+    /// Reader 1 of a pool published and read in one payment. The vault already recorded
+    /// the read, so the row is settled at once. The output is filled in after inference.
+    pub fn record_founder(
+        &self,
+        authorization: &Authorization,
+        request_hash: &str,
+        amount: u128,
+        settlement: &Value,
+    ) -> rusqlite::Result<bool> {
+        let inserted = self.0.execute(
+            "INSERT INTO reads
+             (payment_key, payer, proof, request_hash, reader_index, amount, output,
+              settlement, recorded_at)
+             SELECT ?1, ?2, ?3, ?4, 1, ?5, 'null', ?6, unixepoch()
+             WHERE NOT EXISTS(SELECT 1 FROM reads)",
+            params![
+                authorization.key,
+                authorization.payer,
+                authorization.proof,
+                request_hash,
+                amount.to_string(),
+                settlement.to_string(),
+            ],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    /// Store the founder's answer once. A settled read keeps its first answer.
+    pub fn fill_output(&self, key: &str, output: &Value) -> rusqlite::Result<()> {
+        self.0.execute(
+            "UPDATE reads SET output = ?2 WHERE payment_key = ?1 AND output = 'null'",
+            params![key, output.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn queue(
         &mut self,
         authorization: &Authorization,
