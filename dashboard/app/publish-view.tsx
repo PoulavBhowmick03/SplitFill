@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { ImportDocument } from "./import-document";
+import { trimToBytes } from "./import-text";
 import { concat, keccak256, stringToBytes, toHex, type Hex } from "viem";
 import { useToast } from "./toast";
 import {
@@ -395,7 +397,7 @@ export function PublishView() {
         <div>
           <h2 id="publish-title">Publish a public document</h2>
           <p className="muted">
-            Paste text that anyone may read. You pay a small fee once, then read it first at the
+            Add text that anyone may read: upload a file, read a link, or paste it. You pay a small fee once, then read it first at the
             full price. Later readers pay less and you get rebates.
           </p>
         </div>
@@ -403,7 +405,16 @@ export function PublishView() {
       </div>
 
       <div className="market-field">
-        <label htmlFor="publish-text">1. Paste the text</label>
+        <label htmlFor="publish-text">1. Add the text</label>
+        <ImportDocument
+          busy={busy}
+          onLoad={(loaded) =>
+            edit(() => {
+              setText(loaded.text);
+              setSource(loaded.source.slice(0, 200));
+            })
+          }
+        />
         <textarea
           id="publish-text"
           rows={10}
@@ -419,6 +430,16 @@ export function PublishView() {
           {bytes.toLocaleString()} of {MAX_BYTES.toLocaleString()} bytes
           {tooLarge ? ". Too large: shorten the text." : ""}
         </p>
+        {tooLarge && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => edit(() => setText((current) => trimToBytes(current, MAX_BYTES)))}
+          >
+            Keep only the first {MAX_BYTES.toLocaleString()} bytes
+          </button>
+        )}
         {contentHash && !tooLarge && (
           <p className="field-hint publish-hash">
             Content hash, computed in this browser: <code>{contentHash}</code>
