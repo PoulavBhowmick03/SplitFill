@@ -72,3 +72,7 @@ For an agent purchase, use the second buyer keystore. Load the chain, asset, rec
 ## Settlement confirmation tag
 
 The bridge writes the vault record only after the payment transfer is in a block of a chosen tag. The default on Base Sepolia is `safe`, which trails the head by several minutes (a measured read took about 7.5 minutes). `SPLITFILL_CONFIRMED_TAG=latest` waits for the latest block instead, so answers return in seconds. The mechanism: a payment seen in a `latest` block can disappear if that block is reorganized, while the bridge may already have recorded the read. On testnet the demo deploy sets `latest`. The default is unchanged. Whether that is acceptable for a production deployment is a judgment the owner makes.
+
+## Keeping the GPU cost low
+
+`serving/modal_vllm.py` scales to zero by default (`SPLITFILL_MODAL_MIN=0`) with a 5 minute idle window (`SPLITFILL_MODAL_SCALEDOWN=300`). The first read after idle waits for a cold start of about 4 minutes, so an authorization signed during the start can expire. Run `just modal-warm` before a demo or recording, or deploy with `SPLITFILL_MODAL_MIN=1` for the judging window and back to 0 afterwards. The prefix cache is lost whenever the container stops. The gateway's fee sampler polls the engine's `/metrics`, which would keep the GPU awake, so the Fly config sets `SPLITFILL_FEE_INTERVAL_SECONDS=86400`. A gateway restart still wakes the engine once.

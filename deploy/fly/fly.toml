@@ -15,6 +15,9 @@ primary_region = "sin"
   SPLITFILL_CHAIN_ID = "84532"
   # Testnet demo: write the vault record once the payment is in the latest block.
   SPLITFILL_CONFIRMED_TAG = "latest"
+  # The fee sampler polls the engine's /metrics. Polling often keeps a scale-to-zero GPU
+  # awake all day, so sample once a day. /v1/fees is stale between samples.
+  SPLITFILL_FEE_INTERVAL_SECONDS = "86400"
   SPLITFILL_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
   SPLITFILL_MCP_ALLOWED_GATEWAYS = "www.splitfill.xyz,splitfill-market-api.fly.dev"
   SPLITFILL_CLAIM_PARENT = "splitfill.eth"
