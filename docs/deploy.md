@@ -30,7 +30,7 @@ Hosted endpoints need a key, so the gateway sends `Authorization: Bearer $VLLM_A
 1. `uvx modal setup`, then `uvx modal secret create splitfill-vllm VLLM_API_KEY="$(cat ~/.splitfill/vllm-api-key)"`.
 2. `uvx modal deploy serving/modal_vllm.py`. Modal prints the endpoint URL.
 3. `fly secrets set -a splitfill-market-api VLLM_URL=<that URL>`. The matching `VLLM_API_KEY` is already staged.
-4. Check the endpoint with `curl -H "Authorization: Bearer $(cat ~/.splitfill/vllm-api-key)" <URL>/v1/models`. `just gpu-smoke` does not send the key header, so it will not work against it. Then run the market operator workflow with `--model splitfill-a`.
+4. Check the endpoint with `VLLM_API_KEY=$(cat ~/.splitfill/vllm-api-key) uv run --no-project python bench/hosted_probe.py --url <URL>`. It needs no KV event stream, so it works where `just gpu-smoke` cannot. Then run the market operator workflow with `--model splitfill-a`. The full handoff for whoever deploys it is in [handoff-modal.md](handoff-modal.md).
 5. When the demo is over, `uvx modal app stop splitfill-vllm`.
 
 KV cache events are not exposed on Modal, so leave `VLLM_KV_EVENTS` unset. The ledger stays the source of truth for cache hits, and rent needs the events, so keep rent off. The Modal app and the deployment steps were written against Modal 1.7.0's `@app.server` signature but have not been run against a real account yet.
