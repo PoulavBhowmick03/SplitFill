@@ -56,6 +56,9 @@ class Settings:
     vault: str
     pool: str | None
     cost: int
+    # Block tag a payment must reach before the bridge writes the vault record.
+    # None keeps the default: "safe" on Base Sepolia, "latest" elsewhere.
+    confirmed: str | None = None
 
     @property
     def network(self) -> str:
@@ -271,6 +274,8 @@ class Settlement:
 
     @property
     def confirmed_tag(self) -> str:
+        if self.settings.confirmed:
+            return self.settings.confirmed
         return "safe" if self.settings.chain_id == 84532 else "latest"
 
     def provider(self, route: str, payment: Payment) -> dict:
@@ -627,7 +632,10 @@ def main() -> None:
         hex_bytes(os.environ["SPLITFILL_VAULT"], 20),
         hex_bytes(pool_id, 32) if (pool_id := os.getenv("SPLITFILL_POOL_ID")) else None,
         int(os.environ["SPLITFILL_PREFIX_COST"]),
+        os.getenv("SPLITFILL_CONFIRMED_TAG") or None,
     )
+    if settings.confirmed not in (None, "safe", "latest"):
+        raise SystemExit("SPLITFILL_CONFIRMED_TAG must be safe or latest")
     settlement = Settlement(
         settings, signer, Path(os.environ["SPLITFILL_SETTLEMENT_JOURNAL"])
     )

@@ -68,3 +68,7 @@ Run `just market-local` to start a disposable Anvil market and the dashboard at 
 For a browser purchase, open the dashboard with a funded disposable account. Select **Connect wallet**, then **Switch to local Anvil** to add or switch networks. Check the test USDC balance before approving a quote. Reopen the page in the same browser to resume a pending read. The dashboard shows the answer and both Anvil transaction hashes.
 
 For an agent purchase, use the second buyer keystore. Load the chain, asset, recipient, and model from the run's `local-market.json` and follow the [buyer command](market-pilot.md#publish-and-buy). After another reader joins, the first reader can select **My rebates**, check the available amount, and approve the claim in its wallet. Use **Check claim status** to confirm the transaction. These wallets and tokens belong to that local run.
+
+## Settlement confirmation tag
+
+The bridge writes the vault record only after the payment transfer is in a block of a chosen tag. The default on Base Sepolia is `safe`, which trails the head by several minutes (a measured read took about 7.5 minutes). `SPLITFILL_CONFIRMED_TAG=latest` waits for the latest block instead, so answers return in seconds. The mechanism: a payment seen in a `latest` block can disappear if that block is reorganized, while the bridge may already have recorded the read. On testnet the demo deploy sets `latest`. The default is unchanged. Whether that is acceptable for a production deployment is a judgment the owner makes.
