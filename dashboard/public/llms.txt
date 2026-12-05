@@ -7,7 +7,7 @@ Status: live on testnet. The gateway at https://www.splitfill.xyz settles real B
 ## How an agent pays
 
 1. Find the gateway by its ENS name, splitfill.eth. Read its address, endpoint and payment preference from ENS. Refuse any 402 whose payTo differs from the address the name resolves to.
-2. GET /v1/pools to find a pool. POST /v1/chat/completions with the header X-SplitFill-Pool. The gateway answers 402 with a quote in the PAYMENT-REQUIRED header.
+2. GET /v1/pools to find a pool. GET /v1/pools/{id}/document returns the public text the pool answers from; check its keccak256 against content_hash. POST /v1/chat/completions with the header X-SplitFill-Pool. The gateway answers 402 with a quote in the PAYMENT-REQUIRED header.
 3. Sign an EIP-3009 USDC authorization for at most the quoted amount. Send it as PAYMENT-SIGNATURE. The gateway settles, answers, and returns a PAYMENT-RESPONSE receipt.
 4. If the outcome is unknown (HTTP 503), keep the original signed read and retry it. Do not pay again.
 5. Optional: send X-SplitFill-Name with an ENS name. It is shown as verified only if the name lists your account and your signed ENSIP-28 consent is valid.

@@ -282,6 +282,7 @@ pub async fn router(config: Config) -> Result<Router, BoxError> {
         .route("/v1/pools", get(list_pools))
         .route("/v1/fees", get(fee_history))
         .route("/v1/pools/{id}", get(get_pool))
+        .route("/v1/pools/{id}/document", get(get_document))
         .route("/v1/pools/{id}/rebate", get(get_rebate))
         .route(CHAT, post(chat))
         .route(operations::PATH, get(operations::status))
@@ -562,6 +563,30 @@ fn pool_details(app: &App, id: &str, ledger: &Ledger) -> Result<Value, ApiError>
         details["rent_balance"] = json!(remaining);
     }
     Ok(details)
+}
+
+/// The public document a pool answers from. A reader can hash `document` and compare
+/// it with `content_hash` and the registry entry before paying.
+fn document_details(pool: &Pool, id: &str) -> Result<Value, ApiError> {
+    if id != pool.id {
+        return Err(ApiError(StatusCode::NOT_FOUND, "pool not found"));
+    }
+    Ok(json!({
+        "pool_id": pool.id,
+        "content_hash": pool.content_hash,
+        "model": pool.model,
+        "template_version": TEMPLATE,
+        "epoch": pool.epoch,
+        "bytes": pool.document.len(),
+        "document": pool.document,
+    }))
+}
+
+async fn get_document(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(document_details(&app.config.pool, &id)?))
 }
 
 async fn list_pools(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
@@ -1314,6 +1339,25 @@ mod tests {
 
         // A key that cannot be a header value is refused at startup.
         assert!(http_client(Some("bad\nkey")).is_err());
+    }
+
+    #[test]
+    fn document_endpoint_serves_the_hashed_text() {
+        let pool = Pool::new("mock".into(), b"test", 100).unwrap();
+        let details = document_details(&pool, &pool.id).unwrap();
+        let text = details["document"].as_str().unwrap();
+        assert_eq!(text, DOCUMENT.trim());
+        assert_eq!(details["bytes"], text.len());
+        assert_eq!(
+            details["content_hash"],
+            format!("0x{}", digest(text.as_bytes()))
+        );
+        assert_eq!(
+            details["pool_id"],
+            format!("0x{}", hex::encode(hash_pool_id("mock", text).unwrap()))
+        );
+        let missing = document_details(&pool, "0xother").unwrap_err();
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
     }
 
     #[test]

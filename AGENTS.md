@@ -64,6 +64,7 @@ Gateway HTTP:
 - `GET /v1/pools` and `GET /v1/pools/{id}` return pool metadata with delayed reader buckets. If rent is enabled, they include the delayed rent balance. An exhausted pool returns HTTP 410 for new reads.
 - Market mode adds `GET /v1/pools?model=<model>&content_hash=<hash>` discovery. The authenticated operator uses `POST /v1/operator/pools` on loopback to publish a registered public document and epoch. Market quotes include cache status, a standalone prefix price reference, and an expiry.
 - Facilitated reads can opt into `Prefer: respond-async`. Poll `GET /v1/pools/{id}/operations/{epoch}/{operation}` with the original `PAYMENT-SIGNATURE`. Market operators can inspect pending counts and age at the authenticated loopback `GET /v1/operator/status`.
+- `GET /v1/pools/{id}/document` returns the public text a pool answers from, with its content hash, model alias and epoch. A reader can hash the text and compare it with `content_hash` before paying.
 - `GET /v1/pools/{id}/rebate` returns cumulative entitlement. Send the original `PAYMENT-SIGNATURE` for the read.
 - `GET /v1/fees?blocks=N` returns recent utilization and base fees, followed by the next base fee. The sampler targets 70% cache use and caps each fee step at 12.5%.
 - `POST /mcp` is a read-only MCP server (find_gateway, list_pools, quote) served beside the gateway. See docs/mcp.md. The buy tool exists only in a local stdio server with a configured keystore.

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { normalize } from "viem/ens";
+import { DocumentPreview, documentTitle, useDocuments } from "./document-preview";
 import { createEnsClient, readProfile, sepoliaScan } from "./ens";
 import { ReadPurchase } from "./read-purchase";
 import { useToast } from "./toast";
@@ -37,7 +38,6 @@ type EnsGateway = {
   endpoint?: string;
 };
 
-const short = (value: string) => `${value.slice(0, 8)}…${value.slice(-6)}`;
 const explorer = (hash: string) => `https://sepolia.basescan.org/tx/${hash}`;
 const usdc = (units: string) => {
   const amount = units.padStart(7, "0");
@@ -47,7 +47,8 @@ const usdc = (units: string) => {
 export function Market() {
   const toast = useToast();
   const [pools, setPools] = useState<Pool[]>([]);
-  const [documents, setDocuments] = useState<Record<string, string>>({});
+  const { documents, retry } = useDocuments(pools);
+  const [isLocal, setIsLocal] = useState(false);
   const [selected, setSelected] = useState("");
   const [quote, setQuote] = useState<Quote>();
   const [proof, setProof] = useState<Proof>();
@@ -91,13 +92,7 @@ export function Market() {
       fetch("/local-market.json", { cache: "no-store" })
         .then((response) => (response.ok ? response.json() : null))
         .then((config) => {
-          if (
-            active &&
-            config?.dashboard === location.origin &&
-            config.documents
-          ) {
-            setDocuments(config.documents);
-          }
+          if (active && config?.dashboard === location.origin) setIsLocal(true);
         })
         .catch(() => {});
     }
@@ -128,6 +123,13 @@ export function Market() {
   }
 
   const pool = pools.find((item) => item.pool_id === selected);
+  const label = (item: Pool) => {
+    const entry = documents[item.pool_id];
+    if (entry && entry !== "error") return documentTitle(entry.document);
+    return item.content_hash
+      ? `Document ${item.content_hash.slice(0, 12)}…`
+      : item.model;
+  };
   if (!pool) {
     if (availability === "loading") {
       return (
@@ -258,7 +260,7 @@ export function Market() {
         <div className="row-head">
           <div>
             <h2 id="market-title">
-              {documents[pool.pool_id]
+              {isLocal
                 ? "Local market · Anvil"
                 : "Live testnet market"}
             </h2>
@@ -283,7 +285,7 @@ export function Market() {
         </div>
 
         <div className="market-field">
-          <label htmlFor="pool-selection">Public document pool</label>
+          <label htmlFor="pool-selection">Public document</label>
           <select
             id="pool-selection"
             className="market-select-input"
@@ -297,16 +299,11 @@ export function Market() {
           >
             {pools.map((item) => (
               <option key={item.pool_id} value={item.pool_id}>
-                {documents[item.pool_id] ?? item.model}
-                {item.content_hash
-                  ? ` · ${item.content_hash.slice(0, 12)}…`
-                  : ""}{" "}
-                · Epoch {item.epoch}
+                {label(item)} · Epoch {item.epoch}
               </option>
             ))}
           </select>
           <div className="market-meta">
-            <span className="badge">{pool.model}</span>
             <span className="badge">Epoch {pool.epoch}</span>
             {pool.readers_bucket && (
               <span className="badge">{pool.readers_bucket} readers</span>
@@ -318,16 +315,15 @@ export function Market() {
                 cache {pool.cache_status}
               </span>
             )}
-            <code title={pool.pool_id}>{short(pool.pool_id)}</code>
-            <button
-              type="button"
-              className="mini"
-              onClick={() => void copy("Pool ID", pool.pool_id)}
-            >
-              Copy ID
-            </button>
           </div>
         </div>
+
+        <DocumentPreview
+          pool={pool}
+          entry={documents[pool.pool_id]}
+          onRetry={() => void retry(pool)}
+          onCopy={(name, value) => void copy(name, value)}
+        />
 
         {error && (
           <p className="purchase-status warn" role="status">
@@ -488,7 +484,7 @@ export function Market() {
         <ReadPurchase pool={pool} verifiedPayTo={ensGateway?.address} />
       </section>
 
-      {!documents[pool.pool_id] && proof?.pool === pool.pool_id && (
+      {!isLocal && proof?.pool === pool.pool_id && (
         <section className="panel" aria-labelledby="pilot-proof-title">
           <div className="row-head">
             <div>

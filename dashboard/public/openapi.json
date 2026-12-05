@@ -292,6 +292,33 @@
         }
       }
     },
+    "/v1/pools/{id}/document": {
+      "get": {
+        "summary": "The public document a pool answers from",
+        "description": "Returns the text the model reads before each question. Hash the text with keccak256 and compare it with content_hash, which is also stored in the PoolRegistry.",
+        "operationId": "getPoolDocument",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PoolId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document and its identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolDocument"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown pool."
+          }
+        }
+      }
+    },
     "/v1/pools/{id}/rebate": {
       "get": {
         "summary": "Cumulative rebate for one paid read",
@@ -789,6 +816,42 @@
             "pattern": "^[0-9a-f]{64}$"
           },
           "status_url": {
+            "type": "string"
+          }
+        }
+      },
+      "PoolDocument": {
+        "type": "object",
+        "required": [
+          "pool_id",
+          "content_hash",
+          "model",
+          "template_version",
+          "epoch",
+          "bytes",
+          "document"
+        ],
+        "properties": {
+          "pool_id": {
+            "type": "string"
+          },
+          "content_hash": {
+            "type": "string",
+            "description": "0x-prefixed keccak256 of the UTF-8 document."
+          },
+          "model": {
+            "type": "string"
+          },
+          "template_version": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "document": {
             "type": "string"
           }
         }
