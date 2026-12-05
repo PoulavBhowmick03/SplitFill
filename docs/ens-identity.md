@@ -78,3 +78,20 @@ just ens-apply /tmp/fleet-calls.json
 
 **Open question:** whether the ENS prize counts record-only subnames as "registered". Owned subnames (a subregistry attached to the parent, one `register()` per reader) would settle that. They are not built.
 
+## 6. Delegating one record to an agent (Enhanced Access Control)
+
+A PermissionedResolver role is held on a resource. For a text key the resource is `keccak256(key)`, so `ROLE_SET_TEXT` on that resource lets one wallet write that key and no other. Plain `grantRoles` is disabled on resolvers and reverts. A scoped grant uses `grantSetterRoles(setter, account)`, where `setter` is calldata for the setter to authorize. Revoke with `revokeRoles(resource, role, account)`.
+
+```
+cd ens && pnpm delegate grant <resolver> <gatewayWallet> splitfill.readers > /tmp/grant.json
+just ens-apply /tmp/grant.json            # dry run, then --send
+```
+
+Scope caveat from the docs: a scoped grant covers that key on every name the resolver instance serves. Scope to specific names by serving them from their own resolver instance. That is not built.
+
+## 7. Rehearsal on a fork
+
+`SPLITFILL_ENS_OWNER=<owner address> just ens-rehearse` forks Sepolia into a local Anvil node, impersonates the owner, and runs the whole flow on the fork only: gateway records, a fleet of readers with signed ENSIP-28 consents, the key-scoped delegation with one allowed and one rejected write, and verification of every reader through the real Universal Resolver. Nothing is sent to Sepolia.
+
+Result on 2026-12-05 against the live `splitfill.eth` resolver: 5 of 5 readers verified, the delegated write was rejected before the grant and allowed after it, any other key stayed rejected, and a stranger's claim was rejected. The Python SDK read the same state and returned the endpoint, payTo, context and payment preference with nothing hard-coded.
+

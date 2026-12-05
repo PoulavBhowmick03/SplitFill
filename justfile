@@ -87,3 +87,21 @@ ens-smoke:
 # Simulate (default) or send (add --send) provision.ts calldata on Sepolia. Example: just ens-apply calls.json
 ens-apply file *flags:
     cd ens && pnpm apply {{file}} {{flags}}
+
+# Rehearse the whole ENS flow on a local fork of Sepolia. No key, no real transaction.
+# Needs SPLITFILL_ENS_OWNER (the address that owns the name) and a Sepolia RPC.
+ens-rehearse rpc="https://ethereum-sepolia-rpc.publicnode.com":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${SPLITFILL_ENS_OWNER:?set SPLITFILL_ENS_OWNER to the address that owns the name}"
+    anvil --fork-url "{{rpc}}" --port 8546 --silent &
+    fork=$!
+    trap 'kill $fork 2>/dev/null || true' EXIT
+    for _ in $(seq 1 30); do
+        curl -s -o /dev/null -X POST -H 'content-type: application/json' \
+            --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' \
+            http://127.0.0.1:8546 && break
+        sleep 1
+    done
+    cd ens && pnpm rehearse http://127.0.0.1:8546
+

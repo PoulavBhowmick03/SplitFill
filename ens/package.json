@@ -10,7 +10,9 @@
     "start": "node --experimental-strip-types src/server.ts",
     "smoke": "node --experimental-strip-types src/smoke.ts",
     "apply": "node --experimental-strip-types src/apply.ts",
-    "fleet": "node --experimental-strip-types src/fleet.ts"
+    "fleet": "node --experimental-strip-types src/fleet.ts",
+    "delegate": "node --experimental-strip-types src/delegate.ts",
+    "rehearse": "node --experimental-strip-types src/rehearse.ts"
   },
   "dependencies": {
     "viem": "^2.35.0"

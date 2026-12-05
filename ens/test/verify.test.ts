@@ -15,6 +15,12 @@ import {
   buildAgentOwnedAccountCalls,
   buildGatewayRecordCalls,
 } from "../src/provision.ts";
+import {
+  buildGrantTextKey,
+  buildRevokeTextKey,
+  keyResource,
+  ROLE_SET_TEXT,
+} from "../src/delegate.ts";
 import { planFleet } from "../src/fleet.ts";
 import { createVerifierServer } from "../src/server.ts";
 import {
@@ -374,4 +380,19 @@ test("fleet plan: every reader signs a consent the verifier accepts", async () =
     );
     assert.deepEqual(result, { verified: true, name: agent.name });
   }
+});
+
+test("delegation grants one text key through grantSetterRoles, revokes by resource", () => {
+  const grant = buildGrantTextKey(OWNER.address, OTHER.address, "splitfill.readers");
+  // grantSetterRoles(bytes,address): plain grantRoles is disabled on resolvers.
+  assert.equal(grant.data.slice(0, 10), keccak256(toHex("grantSetterRoles(bytes,address)")).slice(0, 10));
+  assert.ok(grant.data.includes(toHex("splitfill.readers").slice(2)));
+  const revoke = buildRevokeTextKey(OWNER.address, OTHER.address, "splitfill.readers");
+  assert.equal(
+    revoke.data.slice(0, 10),
+    keccak256(toHex("revokeRoles(uint256,uint256,address)")).slice(0, 10),
+  );
+  // The resource of a text key is keccak256 of its bytes, per the ENSv2 docs.
+  assert.equal(keyResource("avatar"), BigInt(keccak256(toHex("avatar"))));
+  assert.equal(ROLE_SET_TEXT, 1n << 4n);
 });
