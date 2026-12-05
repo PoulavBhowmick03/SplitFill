@@ -101,6 +101,7 @@ The facilitator submits one transaction per read. The vault transfers the author
 | `POST /v1/chat/completions` | One non-streaming question. Select the pool with `X-SplitFill-Pool` or `splitfill.pool_id`. The first request returns an exact quote. Replay with `PAYMENT-SIGNATURE` for a completion and `PAYMENT-RESPONSE`. |
 | `GET /v1/pools/{id}/document` | The public text the pool answers from, with its content hash and model alias |
 | `POST /v1/pools` | Market mode, when publishing is on. Publish a public document you want to ask about: 200 if its pool exists, otherwise a 402 publish fee (default 0.01 test USDC) plus a signed attestation, then registration on chain. You then read it as reader 1. See [docs/publish-documents.md](docs/publish-documents.md). |
+| `POST /v1/chat/completions` with `splitfill.publish` | Market mode, when publishing is on. Publish and read in one payment: a 402 for C + fee, then the answer as reader 1. The vault records the read at C and the fee stays with the operator. An existing pool answers with its normal quote. |
 | `GET /v1/pools/{id}/rebate` | Cumulative entitlement for an earlier read. Supply its original `PAYMENT-SIGNATURE`. Use the vault for the outstanding claimable balance. |
 
 ### Local configuration
@@ -215,7 +216,7 @@ The dashboard in `dashboard/` is a static Next.js site. It is dark first, and `?
 | `/market` | Pick a pool and buy a read. An x402 stepper (quote, sign, settle, receipt) follows the real purchase state, and toasts link to the transactions. | The live gateway's `/v1/pools`. If the gateway is down it shows an honest "unavailable" state. |
 | `/agents` | The ENS fleet: the gateway's records, the ERC-8004 link, and a card and profile per reader with consent and owner. | Read from Sepolia in the browser. The consent signature is re-checked there. |
 | `/pool` | A recorded 30-reader run: stats, replay, a rebate waterfall, measured latency, and an honest rent card. | Recorded runs, labelled as recorded. |
-| `/publish` | Paste a public document. The page shows its hash, the fee and the unreviewed label, signs the attestation and the fee in your wallet, then opens the new pool in `/market`. If the pool exists it links to it instead. | The live gateway's `POST /v1/pools`. Until the owner turns publishing on, the gateway answers that it is turned off. |
+| `/publish` | Paste a public document and a first question. The page shows its hash, the fee, the first read and the unreviewed label, signs the attestation and one payment of C + fee in your wallet, then opens the new pool in `/market` with your answer. Against a gateway without one-payment publishing it signs the fee alone. If the pool exists it links to it instead. | The live gateway's `POST /v1/chat/completions` and `POST /v1/pools`. |
 | `/docs` | An agent quickstart with curl and Python, `llms.txt` and `openapi.json`. | The snippets are checked against the SDK by `pnpm test`. |
 
 Screenshots are not committed. To make them, serve `dashboard/out` with any static server and drive Chrome at 1440 and 390 pixels wide. An axe-core pass over every page in both themes and both widths reported no remaining violations when this tour was written.

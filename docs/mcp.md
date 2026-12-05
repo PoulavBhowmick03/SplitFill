@@ -11,7 +11,7 @@
 | `find_pool(gateway, document, model?)` | no | Hashes the text locally and returns its pool, or null. Nothing is signed. |
 | `quote(gateway, pool_id, model, question)` | no | Returns the n-th reader price. Nothing is signed. |
 | `buy(gateway, pool_id, model, question, max_amount, agent_name?)` | yes | Pays one read. Absent unless buying is configured. |
-| `read_or_create(gateway, document, model, question, max_amount, source?)` | yes | Looks the text up. If it has no pool, pays the publish fee, signs that the text is public, and reads first at the full price. Absent unless buying is configured. |
+| `read_or_create(gateway, document, model, question, max_amount, source?)` | yes | Looks the text up. If it has no pool, signs that the text is public and reads first at the full price C. When the gateway offers it, the fee and the read are one payment of C + fee, otherwise two. The fee is at most 10000 base units. Absent unless buying is configured. |
 
 `buy` accepts only an ENS name. The SDK then pays only an option whose `payTo` equals the address the name resolves to, so a gateway that quotes another address is refused before anything is signed. `max_amount` is required on every call, and `SPLITFILL_MCP_SESSION_CAP` bounds the total. `read_or_create` follows the same rules, and its `max_amount` covers the fee and the read together. If the fee is paid but the read is then refused, the tool reports the published pool and counts the fee against the cap.
 
