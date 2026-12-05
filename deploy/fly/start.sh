@@ -43,6 +43,14 @@ if [ -z "${VLLM_URL:-}" ]; then
   done
 fi
 
+# ENS verifier: lets the gateway mark a payer's claimed name as verified.
+(cd ens && exec gosu splitfill node --experimental-strip-types src/server.ts) &
+children+=("$!")
+for _ in $(seq 1 50); do
+  (echo > /dev/tcp/127.0.0.1/18104) 2>/dev/null && break
+  sleep 0.2
+done
+
 gosu splitfill sdk/python/.venv/bin/python -m serving.facilitated_settlement --port 18102 &
 children+=("$!")
 gosu splitfill splitfill-gateway &

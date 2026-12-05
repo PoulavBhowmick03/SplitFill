@@ -87,8 +87,8 @@ Two real paid reads went through `https://www.splitfill.xyz` on the pool `0xc7a8
 
 | Step | Result |
 |---|---|
-| Read 1 | paid 0.10 USDC, reader index 1 |
-| Read 2 | paid 0.05 USDC, reader index 2, `cached_tokens` 128, inference 1023 ms |
+| Read 1 | paid 0.10 USDC, reader index 1, vault tx [0x466d3433…a9b0](https://sepolia.basescan.org/tx/0x466d3433a88a8696869e012ab4cfd7105380be6466e8fbc6e4216429fb72a9b0) |
+| Read 2 | paid 0.05 USDC, reader index 2, `cached_tokens` 128, inference 1023 ms, vault tx [0x3db11467…e2f1](https://sepolia.basescan.org/tx/0x3db1146730d314aeebb86de05ac94dd1d3669f02df835293c5db62b637afe2f1) |
 | Reader 1 rebate | claimable 50000 units before the claim, 0 after |
 | Claim | [0x30d4db82…8400](https://sepolia.basescan.org/tx/0x30d4db82202c73386bdadfb9f1fb87be389eda94546e3fa9b9bf68a48f8d8400), reader 1 USDC 400000 to 450000 |
 

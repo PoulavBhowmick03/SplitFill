@@ -14,6 +14,11 @@ primary_region = "sin"
   SPLITFILL_SETTLEMENT_MODE = "facilitated"
   SPLITFILL_CHAIN_ID = "84532"
   SPLITFILL_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+  SPLITFILL_ENS_VERIFIER_URL = "http://127.0.0.1:18104"
+  ENS_VERIFIER_PORT = "18104"
+  SPLITFILL_ENS_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com"
+  SPLITFILL_ENS_CHAIN_ID = "11155111"
+  SPLITFILL_ACCOUNT_RPC_URL_84532 = "https://sepolia.base.org"
 
 [mounts]
   source = "splitfill_data"
