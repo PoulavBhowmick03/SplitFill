@@ -118,12 +118,27 @@ def test_publishing_off_rejects_everything() -> None:
         parse(request(), settings(None))
 
 
-def test_wrong_fee_is_rejected() -> None:
+@pytest.mark.parametrize("amount", [FEE - 1, FEE + 1])
+def test_fee_other_than_the_configured_fee_is_rejected(amount: int) -> None:
     body = request()
     for terms in (body["paymentRequirements"], body["paymentPayload"]["accepted"]):
-        terms["amount"] = str(FEE + 1)
-    body["paymentPayload"]["payload"]["authorization"]["value"] = str(FEE + 1)
+        terms["amount"] = str(amount)
+    body["paymentPayload"]["payload"]["authorization"]["value"] = str(amount)
     with pytest.raises(ValueError, match="publish fee"):
+        parse(body)
+
+
+def test_authorization_below_the_quoted_fee_is_rejected() -> None:
+    body = request()
+    body["paymentPayload"]["payload"]["authorization"]["value"] = str(FEE - 1)
+    with pytest.raises(ValueError, match="publish fee"):
+        parse(body)
+
+
+def test_missing_fee_authorization_is_rejected() -> None:
+    body = request()
+    del body["paymentPayload"]["payload"]["authorization"]
+    with pytest.raises(KeyError):
         parse(body)
 
 

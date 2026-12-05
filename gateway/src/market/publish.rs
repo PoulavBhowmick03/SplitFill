@@ -102,19 +102,8 @@ impl Publishing {
             None => Arc::new(identity::NoIdentity),
         };
         let store = Connection::open(path.join("publish.sqlite3"))?;
-        store.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=FULL;
-             CREATE TABLE IF NOT EXISTS publications (
-                 key TEXT PRIMARY KEY,
-                 proof TEXT NOT NULL,
-                 payer TEXT NOT NULL,
-                 pool_id TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'failed')),
-                 job TEXT NOT NULL
-             );",
-        )?;
+        store.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        init_store(&store)?;
         Ok(Some(Self {
             fee,
             max,
@@ -161,6 +150,88 @@ impl Publishing {
     fn pools_url(&self) -> String {
         format!("{}v1/pools", self.public)
     }
+}
+
+fn init_store(store: &Connection) -> rusqlite::Result<()> {
+    store.execute_batch(
+        "CREATE TABLE IF NOT EXISTS publications (
+             key TEXT PRIMARY KEY,
+             proof TEXT NOT NULL,
+             payer TEXT NOT NULL,
+             pool_id TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'failed')),
+             job TEXT NOT NULL
+         );",
+    )
+}
+
+/// User-published pools listed now plus publishes in flight must stay under the cap.
+fn check_capacity(published: usize, in_flight: usize, max: usize) -> Result<(), ApiError> {
+    if published + in_flight >= max {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this gateway holds its maximum of user-published pools; try again later",
+        ));
+    }
+    Ok(())
+}
+
+/// One publish per wallet per interval. Rejected attempts do not count.
+fn check_rate(store: &Connection, payer: &str, now: u64, interval: u64) -> Result<(), ApiError> {
+    let recent: i64 = store.query_row(
+        "SELECT COUNT(*) FROM publications
+         WHERE payer = ?1 AND status != 'failed' AND created_at > ?2",
+        params![payer, now.saturating_sub(interval) as i64],
+        |row| row.get(0),
+    )?;
+    if recent > 0 {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "this wallet published recently; try again later",
+        ));
+    }
+    Ok(())
+}
+
+/// The signed fee must be exactly the quoted fee, to `payTo`, under the quoted nonce and expiry.
+fn check_fee(
+    payment: &Authorization,
+    terms: &Value,
+    fee: u128,
+    pay_to: &str,
+) -> Result<(), ApiError> {
+    let authorization = &payment.payload["payload"]["authorization"];
+    let offered = terms["extra"]["splitfill"]["quoteExpiresAt"].as_u64();
+    if payment.payload["accepted"] != *terms
+        || Some(payment.valid_before) != offered
+        || !terms["extra"]["splitfill"]["noncePrefix"]
+            .as_str()
+            .is_some_and(|prefix| payment.nonce.starts_with(prefix))
+        || authorization["value"].as_str() != Some(fee.to_string().as_str())
+        || !authorization["to"]
+            .as_str()
+            .is_some_and(|to| to.eq_ignore_ascii_case(pay_to))
+    {
+        return Err(ApiError(
+            StatusCode::PAYMENT_REQUIRED,
+            "the fee authorization does not match the publish quote",
+        ));
+    }
+    Ok(())
+}
+
+/// The attestation must come from the wallet that pays. The bridge then recovers the signer.
+fn check_publisher(attestation: Option<Attestation>, payer: &str) -> Result<Attestation, ApiError> {
+    let attestation = attestation.ok_or_else(|| {
+        bad_request("sign the publisher attestation and send it in X-SplitFill-Attestation")
+    })?;
+    if !attestation.publisher.eq_ignore_ascii_case(payer) {
+        return Err(bad_request(
+            "the attestation must be signed by the wallet that pays the fee",
+        ));
+    }
+    Ok(attestation)
 }
 
 /// One content hash per line. Blank lines and lines starting with `#` are ignored.
@@ -278,6 +349,7 @@ fn attestation_template(config: &Config, content_hash: &str) -> Value {
     })
 }
 
+#[derive(Debug)]
 struct Document {
     id: String,
     content_hash: String,
@@ -287,7 +359,7 @@ struct Document {
 }
 
 impl Document {
-    fn from_request(request: PublishRequest, publishing: &Publishing) -> Result<Self, ApiError> {
+    fn from_request(request: PublishRequest, models: &[String]) -> Result<Self, ApiError> {
         // Same canonical form as the SDK and market_operator.py: trim outer whitespace.
         let text = request.document.trim();
         if text.is_empty() || text.len() > MAX_DOCUMENT_BYTES {
@@ -295,7 +367,7 @@ impl Document {
                 "document must be 1 to 16384 bytes of pasted text after trimming",
             ));
         }
-        if !publishing.models.contains(&request.model) {
+        if !models.contains(&request.model) {
             return Err(bad_request(
                 "model is not on this gateway's publish allowlist",
             ));
@@ -361,23 +433,43 @@ async fn existing(market: &Market, id: &str) -> Result<Option<Response>, ApiErro
         return Ok(None);
     };
     let next = app.ledger.lock().await.readers()? + 1;
-    let price = pricing::payment(app.config.pool.cost, next)?;
+    let pool = &app.config.pool;
     Ok(Some(reply(
         StatusCode::OK,
-        json!({
-            "status": "exists",
-            "pool_id": id,
-            "content_hash": app.config.pool.content_hash,
-            "model": app.config.pool.model,
-            "epoch": app.config.pool.epoch,
-            "next_reader": next,
-            "prefix_price": price.to_string(),
-            "next": format!(
-                "This pool already exists, so there is no publish fee. Buy a read at POST \
-                 /v1/chat/completions with X-SplitFill-Pool: {id}. You would be reader {next}."
-            ),
-        }),
+        exists_body(
+            id,
+            &pool.content_hash,
+            &pool.model,
+            pool.epoch,
+            next,
+            pool.cost,
+        )?,
     )))
+}
+
+/// A duplicate document pays no fee: the answer points at the existing pool and its price.
+fn exists_body(
+    id: &str,
+    content_hash: &str,
+    model: &str,
+    epoch: u64,
+    next: u64,
+    cost: u128,
+) -> Result<Value, ApiError> {
+    let price = pricing::payment(cost, next)?;
+    Ok(json!({
+        "status": "exists",
+        "pool_id": id,
+        "content_hash": content_hash,
+        "model": model,
+        "epoch": epoch,
+        "next_reader": next,
+        "prefix_price": price.to_string(),
+        "next": format!(
+            "This pool already exists, so there is no publish fee. Buy a read at POST \
+             /v1/chat/completions with X-SplitFill-Pool: {id}. You would be reader {next}."
+        ),
+    }))
 }
 
 fn rejected(status: StatusCode, message: &str, detail: Option<&str>) -> Response {
@@ -394,7 +486,7 @@ pub(super) async fn create(
         "publishing is turned off on this gateway",
     ))?;
     let config = &market.template;
-    let document = Document::from_request(request, publishing)?;
+    let document = Document::from_request(request, &publishing.models)?;
     if publishing.blocked(&document.content_hash)? {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -419,9 +511,7 @@ pub(super) async fn create(
     )?;
 
     if !headers.contains_key("payment-signature") {
-        if published + in_flight >= publishing.max {
-            return Err(full());
-        }
+        check_capacity(published, in_flight, publishing.max)?;
         let deadline = now.saturating_add(QUOTE_TIMEOUT_SECONDS);
         let terms = fee_terms(config, publishing, &document, deadline)?;
         let payment = json!({
@@ -465,14 +555,7 @@ pub(super) async fn create(
     }
 
     let payment = Authorization::parse(&headers)?;
-    let attestation = attestation.ok_or_else(|| {
-        bad_request("sign the publisher attestation and send it in X-SplitFill-Attestation")
-    })?;
-    if !attestation.publisher.eq_ignore_ascii_case(&payment.payer) {
-        return Err(bad_request(
-            "the attestation must be signed by the wallet that pays the fee",
-        ));
-    }
+    let attestation = check_publisher(attestation, &payment.payer)?;
     let retained: Option<(String, String, String)> = store
         .query_row(
             "SELECT proof, status, pool_id FROM publications WHERE key = ?1",
@@ -505,40 +588,9 @@ pub(super) async fn create(
                     "the publish quote expired; request a new one",
                 ))?;
             let terms = fee_terms(config, publishing, &document, deadline)?;
-            let authorization = &payment.payload["payload"]["authorization"];
-            if payment.payload["accepted"] != terms
-                || Some(payment.valid_before) != offered
-                || !terms["extra"]["splitfill"]["noncePrefix"]
-                    .as_str()
-                    .is_some_and(|prefix| payment.nonce.starts_with(prefix))
-                || authorization["value"].as_str() != Some(publishing.fee.to_string().as_str())
-                || !authorization["to"]
-                    .as_str()
-                    .is_some_and(|to| to.eq_ignore_ascii_case(&config.pay_to))
-            {
-                return Err(ApiError(
-                    StatusCode::PAYMENT_REQUIRED,
-                    "the fee authorization does not match the publish quote",
-                ));
-            }
-            let recent: i64 = store.query_row(
-                "SELECT COUNT(*) FROM publications
-                 WHERE payer = ?1 AND status != 'failed' AND created_at > ?2",
-                params![
-                    payment.payer,
-                    now.saturating_sub(publishing.interval) as i64
-                ],
-                |row| row.get(0),
-            )?;
-            if recent > 0 {
-                return Err(ApiError(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "this wallet published recently; try again later",
-                ));
-            }
-            if published + in_flight >= publishing.max {
-                return Err(full());
-            }
+            check_fee(&payment, &terms, publishing.fee, &config.pay_to)?;
+            check_rate(&store, &payment.payer, now, publishing.interval)?;
+            check_capacity(published, in_flight, publishing.max)?;
             let job = Job {
                 key: payment.key.clone(),
                 payer: payment.payer.clone(),
@@ -814,13 +866,6 @@ pub(super) async fn resume_pending(market: &Arc<Market>) -> Result<(), BoxError>
     Ok(())
 }
 
-fn full() -> ApiError {
-    ApiError(
-        StatusCode::CONFLICT,
-        "this gateway holds its maximum of user-published pools; try again later",
-    )
-}
-
 async fn verified_name(
     headers: &HeaderMap,
     publishing: &Publishing,
@@ -892,6 +937,167 @@ mod tests {
         let mut short = attestation(now + 60);
         short["signature"] = json!("0x1234");
         assert!(Attestation::parse(&headers(&short), &hash, now).is_err());
+    }
+
+    fn request(document: &str, model: &str) -> PublishRequest {
+        PublishRequest {
+            document: document.into(),
+            model: model.into(),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn too_large_and_wrong_model_are_refused() {
+        let models = vec!["splitfill-a".to_owned()];
+        let at_limit = "x".repeat(MAX_DOCUMENT_BYTES);
+        assert!(Document::from_request(request(&at_limit, "splitfill-a"), &models).is_ok());
+        // Outer whitespace does not count, the text itself does.
+        let padded = format!("  {at_limit}\n");
+        assert!(Document::from_request(request(&padded, "splitfill-a"), &models).is_ok());
+        let large = "x".repeat(MAX_DOCUMENT_BYTES + 1);
+        let error = Document::from_request(request(&large, "splitfill-a"), &models).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(Document::from_request(request("   ", "splitfill-a"), &models).is_err());
+        let error = Document::from_request(request("text", "other-model"), &models).unwrap_err();
+        assert_eq!(error.1, "model is not on this gateway's publish allowlist");
+    }
+
+    #[test]
+    fn pool_id_matches_the_operator_tool() {
+        let models = vec!["mock".to_owned()];
+        let document =
+            Document::from_request(request("  public text \n", "mock"), &models).unwrap();
+        let expected = hash_pool_id("mock", "public text").unwrap();
+        assert_eq!(document.id, format!("0x{}", hex::encode(expected)));
+        assert_eq!(document.text, "public text");
+    }
+
+    #[test]
+    fn cap_is_reached_counting_publishes_in_flight() {
+        assert!(check_capacity(0, 1, 2).is_ok());
+        assert_eq!(check_capacity(1, 1, 2).unwrap_err().0, StatusCode::CONFLICT);
+        assert!(check_capacity(2, 0, 2).is_err());
+    }
+
+    #[test]
+    fn one_publish_per_wallet_per_interval() {
+        let store = Connection::open_in_memory().unwrap();
+        init_store(&store).unwrap();
+        let payer = format!("0x{}", "ab".repeat(20));
+        let now = 10_000;
+        assert!(check_rate(&store, &payer, now, 3600).is_ok());
+        let insert = |key: &str, at: u64, status: &str| {
+            store
+                .execute(
+                    "INSERT INTO publications VALUES (?1, 'p', ?2, 'pool', ?3, ?4, '{}')",
+                    params![key, payer, at as i64, status],
+                )
+                .unwrap();
+        };
+        insert("rejected", now - 10, "failed");
+        assert!(check_rate(&store, &payer, now, 3600).is_ok());
+        insert("old", now - 3601, "published");
+        assert!(check_rate(&store, &payer, now, 3600).is_ok());
+        insert("recent", now - 10, "pending");
+        let error = check_rate(&store, &payer, now, 3600).unwrap_err();
+        assert_eq!(error.0, StatusCode::TOO_MANY_REQUESTS);
+        let other = format!("0x{}", "cd".repeat(20));
+        assert!(check_rate(&store, &other, now, 3600).is_ok());
+    }
+
+    #[test]
+    fn duplicate_document_pays_no_fee_and_reads_as_reader_n() {
+        let body = exists_body("0xpool", "0xhash", "splitfill-a", 1, 2, 100_000).unwrap();
+        assert_eq!(body["status"], "exists");
+        assert_eq!(body["next_reader"], 2);
+        assert_eq!(body["prefix_price"], "50000");
+        assert!(body.get("publish_fee").is_none());
+        let third = exists_body("0xpool", "0xhash", "splitfill-a", 1, 3, 100_000).unwrap();
+        assert_eq!(third["prefix_price"], "33334");
+    }
+
+    fn fee_payment(terms: &Value, value: Option<&str>, prefix: &str) -> Authorization {
+        let mut authorization = json!({
+            "from": format!("0x{}", "ab".repeat(20)),
+            "to": format!("0x{}", "22".repeat(20)),
+            "validAfter": "0",
+            "validBefore": "1060",
+            "nonce": format!("{prefix}{}", "00".repeat(16)),
+        });
+        if let Some(value) = value {
+            authorization["value"] = json!(value);
+        }
+        Authorization::from_payload(json!({
+            "x402Version": 2,
+            "accepted": terms,
+            "payload": {"signature": format!("0x{}", "11".repeat(65)), "authorization": authorization},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn fee_missing_or_too_small_is_refused() {
+        let prefix = format!("0x{}", "ee".repeat(16));
+        let pay_to = format!("0x{}", "22".repeat(20));
+        let terms = json!({
+            "amount": "10000",
+            "payTo": pay_to,
+            "extra": {"splitfill": {"kind": "publish", "noncePrefix": prefix, "quoteExpiresAt": 1060}},
+        });
+        assert!(
+            check_fee(
+                &fee_payment(&terms, Some("10000"), &prefix),
+                &terms,
+                10_000,
+                &pay_to
+            )
+            .is_ok()
+        );
+        let small = check_fee(
+            &fee_payment(&terms, Some("9999"), &prefix),
+            &terms,
+            10_000,
+            &pay_to,
+        );
+        assert_eq!(small.unwrap_err().0, StatusCode::PAYMENT_REQUIRED);
+        assert!(check_fee(&fee_payment(&terms, None, &prefix), &terms, 10_000, &pay_to).is_err());
+        let other_prefix = format!("0x{}", "dd".repeat(16));
+        assert!(
+            check_fee(
+                &fee_payment(&terms, Some("10000"), &other_prefix),
+                &terms,
+                10_000,
+                &pay_to
+            )
+            .is_err()
+        );
+        let mut cheaper = terms.clone();
+        cheaper["amount"] = json!("1");
+        // Terms the client edited no longer match the quote.
+        assert!(
+            check_fee(
+                &fee_payment(&cheaper, Some("10000"), &prefix),
+                &terms,
+                10_000,
+                &pay_to
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn attestation_from_another_wallet_or_none_is_refused() {
+        let hash = format!("0x{}", "cd".repeat(32));
+        let signed = || Attestation::parse(&headers(&attestation(2_000)), &hash, 1_000).unwrap();
+        let payer = format!("0x{}", "AB".repeat(20));
+        assert!(check_publisher(signed(), &payer).is_ok());
+        let other = format!("0x{}", "99".repeat(20));
+        assert_eq!(
+            check_publisher(signed(), &other).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(check_publisher(None, &payer).is_err());
     }
 
     #[test]

@@ -75,9 +75,15 @@ To compute the fee:
 fee in USDC base units = total gas × gas price in wei × ETH price in USD / 10^12, plus a margin
 ```
 
-Example: Base Sepolia's `eth_gasPrice` read 6,000,000 wei (0.006 gwei) on 2026-12-05. At an assumed ETH price of 3,000 USD, the gas costs about 260,696 × 6×10^6 × 3,000 / 10^12, or about 4,700 base units (0.0047 USDC). The OP Stack L1 data fee adds a little. So 10000 is about twice the cost today. Recompute it when gas or the ETH price moves, and lower it if the margin grows. A URI much longer than 100 bytes adds about 20,000 gas per extra 32 bytes.
+Example with assumed numbers, not a measurement: at a gas price of 0.005 gwei and ETH at 3,000 USD, the gas costs 260,696 × 5×10^6 × 3,000 / 10^12, about 3,900 base units (0.0039 USDC). The OP Stack L1 data fee adds a little. Read the real gas price with `eth_gasPrice` before choosing the fee. Recompute it when gas or the ETH price moves, and lower it if the margin grows. A URI much longer than 100 bytes adds about 20,000 gas per extra 32 bytes.
 
 The fee is not refunded. If the bridge rejects the request before settlement (bad attestation, bad terms, the facilitator refuses), nothing is charged.
+
+## Where it runs
+
+`POST /v1/pools` is a gateway route, because the gateway already owns the catalog, the quotes and the public host. Signing and settlement live in a new route on the existing bridge (`POST /publish` on loopback), because the bridge already holds the operator key, talks to the facilitator and journals operator transactions. No new service or process.
+
+No proxy change was needed. Caddy (`deploy/fly/Caddyfile`) already forwards every method on `/v1/pools` to the gateway, and `dashboard/vercel.json` already rewrites `/v1/pools` to the Fly origin. The new operator route `DELETE /v1/operator/pools/{id}` stays private, because Caddy forwards nothing under `/v1/operator`. `deploy/fly/start.sh` needs no change: the gateway and the bridge both read the `SPLITFILL_PUBLISH_*` variables from the Fly environment.
 
 ## Limits
 
