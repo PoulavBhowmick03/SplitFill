@@ -51,6 +51,10 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 
+# Read-only MCP server (no buyer key is set here, so it has no buy tool).
+gosu splitfill sdk/python/.venv/bin/python agents/splitfill_mcp.py --http 18105 &
+children+=("$!")
+
 gosu splitfill sdk/python/.venv/bin/python -m serving.facilitated_settlement --port 18102 &
 children+=("$!")
 gosu splitfill splitfill-gateway &

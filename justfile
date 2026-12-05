@@ -131,6 +131,10 @@ modal-stop:
 
 # Point the gateway's ENS endpoint record at a new URL. Changes only that record.
 # Dry run by default. Add --send to send it (needs SPLITFILL_SMOKE_KEY and SPLITFILL_ENS_RPC_URL).
+ens-set-mcp url *flags:
+    cd ens && node --experimental-strip-types src/set-mcp.ts splitfill.eth {{url}} > /tmp/splitfill-mcp.json
+    cd ens && pnpm apply /tmp/splitfill-mcp.json {{flags}}
+
 ens-set-endpoint url *flags:
     cd ens && node --experimental-strip-types src/set-endpoint.ts splitfill.eth {{url}} > /tmp/splitfill-endpoint.json
     cd ens && pnpm apply /tmp/splitfill-endpoint.json {{flags}}

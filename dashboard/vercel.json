@@ -14,6 +14,10 @@
       "destination": "https://splitfill-market-api.fly.dev/v1/pools/:path*"
     },
     {
+      "source": "/mcp",
+      "destination": "https://splitfill-market-api.fly.dev/mcp"
+    },
+    {
       "source": "/v1/fees",
       "destination": "https://splitfill-market-api.fly.dev/v1/fees"
     },

@@ -16,6 +16,7 @@ primary_region = "sin"
   # Testnet demo: write the vault record once the payment is in the latest block.
   SPLITFILL_CONFIRMED_TAG = "latest"
   SPLITFILL_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+  SPLITFILL_MCP_ALLOWED_GATEWAYS = "www.splitfill.xyz,splitfill-market-api.fly.dev"
   SPLITFILL_ENS_VERIFIER_URL = "http://127.0.0.1:18104"
   ENS_VERIFIER_PORT = "18104"
   SPLITFILL_ENS_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com"

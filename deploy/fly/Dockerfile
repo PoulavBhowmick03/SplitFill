@@ -28,6 +28,7 @@ COPY --from=gateway /build/target/release/splitfill-gateway /usr/local/bin/split
 COPY --from=ens /usr/local/bin/node /usr/local/bin/node
 COPY --from=ens /build/ens ens
 COPY serving/facilitated_settlement.py serving/local_facilitator.py serving/market_alert.py serving/market_snapshot.py serving/
+COPY agents/splitfill_mcp.py agents/
 # The simulator runs only when no real engine is attached (VLLM_URL unset).
 COPY serving/mock-vllm/pyproject.toml serving/mock-vllm/uv.lock serving/mock-vllm/mock_vllm.py serving/mock-vllm/
 RUN uv sync --project serving/mock-vllm --locked --no-dev

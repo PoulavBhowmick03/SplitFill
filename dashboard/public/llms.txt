@@ -32,3 +32,5 @@ Status: live on testnet. The gateway at https://www.splitfill.xyz settles real B
 ## Optional
 
 - [ENS name on Sepolia](https://sepolia.app.ens.domains/splitfill.eth)
+
+MCP: POST https://www.splitfill.xyz/mcp (JSON-RPC 2.0, read-only tools: find_gateway, list_pools, quote). Buying needs a local server with your own keystore: see docs/mcp.md in the repo.

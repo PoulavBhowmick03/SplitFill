@@ -66,6 +66,7 @@ Gateway HTTP:
 - Facilitated reads can opt into `Prefer: respond-async`. Poll `GET /v1/pools/{id}/operations/{epoch}/{operation}` with the original `PAYMENT-SIGNATURE`. Market operators can inspect pending counts and age at the authenticated loopback `GET /v1/operator/status`.
 - `GET /v1/pools/{id}/rebate` returns cumulative entitlement. Send the original `PAYMENT-SIGNATURE` for the read.
 - `GET /v1/fees?blocks=N` returns recent utilization and base fees, followed by the next base fee. The sampler targets 70% cache use and caps each fee step at 12.5%.
+- `POST /mcp` is a read-only MCP server (find_gateway, list_pools, quote) served beside the gateway. See docs/mcp.md. The buy tool exists only in a local stdio server with a configured keystore.
 - Planned endpoints include publisher registration with `POST /v1/pools` and gateway metrics with `GET /metrics`.
 
 Contracts:
