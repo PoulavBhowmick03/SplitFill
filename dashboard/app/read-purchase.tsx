@@ -72,7 +72,6 @@ type Purchase = {
   amount: string;
   proof: string;
   name?: string;
-  nameProof?: string;
   statusUrl?: string;
   network?: string;
   vault?: string;
@@ -120,6 +119,11 @@ export function ReadPurchase({
 }) {
   const [question, setQuestion] = useState("");
   const [ensName, setEnsName] = useState("");
+  // /claim links here with ?name=<claimed name>.
+  useEffect(() => {
+    const fromLink = new URLSearchParams(location.search).get("name");
+    if (fromLink && /^[a-z0-9.-]{3,253}$/i.test(fromLink)) setEnsName(fromLink.toLowerCase());
+  }, []);
   const [network, selectNetwork] = useState<Network>(baseNetwork);
   const walletState = useWallet(network);
   const refreshWallet = walletState.refresh;
@@ -255,9 +259,6 @@ export function ReadPurchase({
       };
       if (current.name) {
         payment["X-SplitFill-Name"] = current.name;
-        if (current.nameProof) {
-          payment["X-SplitFill-Name-Proof"] = current.nameProof;
-        }
       }
       const response = current.statusUrl
         ? await fetch(current.statusUrl, {
@@ -515,54 +516,12 @@ export function ReadPurchase({
         throw new Error("The wallet did not return a supported signature.");
 
       let claimedName: string | undefined;
-      let nameProof: string | undefined;
       const trimmedName = ensName.trim().toLowerCase();
       if (trimmedName) {
         if (!trimmedName.includes(".")) {
           throw new Error("Enter a full ENS name such as reader.splitfill.eth.");
         }
-        const consentTyped = {
-          domain: {
-            name: "SplitFill ENS Consent",
-            version: "1",
-            chainId: network.chainId,
-          },
-          primaryType: "ENSIP28Consent",
-          types: {
-            EIP712Domain: fields([
-              ["name", "string"],
-              ["version", "string"],
-              ["chainId", "uint256"],
-            ]),
-            ENSIP28Consent: fields([
-              ["node", "bytes32"],
-              ["account", "address"],
-              ["chainId", "uint256"],
-              ["expiresAt", "uint64"],
-            ]),
-          },
-          message: {
-            node: namehash(trimmedName),
-            account,
-            chainId: String(network.chainId),
-            expiresAt: String(quoteExpiresAt),
-          },
-        };
-        const consentSig = await wallet.request({
-          method: "eth_signTypedData_v4",
-          params: [account, JSON.stringify(consentTyped)],
-        });
-        if (
-          typeof consentSig !== "string" ||
-          !/^0x[0-9a-fA-F]{130}$/.test(consentSig)
-        )
-          throw new Error("The wallet did not return a valid ENS consent signature.");
         claimedName = trimmedName;
-        nameProof = JSON.stringify({
-          chainId: network.chainId,
-          expiresAt: quoteExpiresAt,
-          signature: consentSig,
-        });
       }
 
       setReconnectWallet(false);
@@ -584,7 +543,6 @@ export function ReadPurchase({
         vault,
         proof,
         name: claimedName,
-        nameProof,
       };
       if (!navigator.locks)
         throw new Error("This browser cannot safely save payment state.");
@@ -745,8 +703,8 @@ export function ReadPurchase({
               onChange={(event) => setEnsName(event.target.value)}
             />
             <p className="field-hint">
-              Signs an ENSIP-28 consent proof so your verified name appears on
-              the receipt.
+              Your name shows as verified on the receipt when it lists this
+              wallet with a signed consent. <a href="/claim">Claim one</a>.
             </p>
           </div>
           <div className="market-field">

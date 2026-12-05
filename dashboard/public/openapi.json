@@ -597,6 +597,80 @@
           }
         }
       }
+    },
+    "/claim-api/claim/status": {
+      "get": {
+        "summary": "Is a subname available",
+        "parameters": [
+          {
+            "name": "label",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{name, available}"
+          },
+          "400": {
+            "description": "Invalid label"
+          }
+        }
+      }
+    },
+    "/claim-api/claim": {
+      "post": {
+        "summary": "Claim a subname with a signed ENSIP-28 consent",
+        "description": "Registers label.splitfill.eth to the signing wallet. Present only when the registrar service is configured.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "label",
+                  "account",
+                  "accountChainId",
+                  "expiresAt",
+                  "signature"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "account": {
+                    "type": "string"
+                  },
+                  "accountChainId": {
+                    "type": "integer"
+                  },
+                  "expiresAt": {
+                    "type": "string"
+                  },
+                  "signature": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{name, account, transactions}"
+          },
+          "400": {
+            "description": "Refused: bad label, bad signature, taken, or limit reached"
+          },
+          "503": {
+            "description": "Registration could not be completed"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -10,6 +10,11 @@
 		reverse_proxy 127.0.0.1:18101
 	}
 
+	handle_path /claim-api/* {
+		header Cache-Control no-store
+		reverse_proxy 127.0.0.1:18106
+	}
+
 	handle /mcp {
 		header Cache-Control no-store
 		reverse_proxy 127.0.0.1:18105

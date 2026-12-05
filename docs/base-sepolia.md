@@ -96,6 +96,8 @@ Read 3 went through the by-name SDK path (`agents/market_buy.py --gateway-name s
 
 After the gateway switched to `SPLITFILL_CONFIRMED_TAG=latest` (see docs/deploy.md), reader 4 repeated the by-name path: `verified_name: reader-4.splitfill.eth`, reader index 4, price 25000 units, `cached_tokens` 128, quote to answer **22 seconds** (was about 7.5 minutes), [payment tx 0x7d79361d…469b](https://sepolia.basescan.org/tx/0x7d79361da215519e31a82a8d5dd1bdec551a2a07b0fb3f7723dec6a3f8a3469b), [vault tx 0x2f83a57a…7d85](https://sepolia.basescan.org/tx/0x2f83a57add72ab5de46b066a9d418d155525a06e86a4b27441afd6c245907d85). The faster tag trades reorg safety for speed.
 
+A browser read through `https://www.splitfill.xyz/market` used a mocked injected wallet that signs with a local testnet key (the signing and RPC calls are real, only the wallet is simulated). The page showed the wrong-network guard, switched networks, quoted, signed and settled in 12 seconds with a payment receipt and a vault record link: [payment tx 0x56e2adb8…6e13](https://sepolia.basescan.org/tx/0x56e2adb850efdf40673a395ddddf6796ed427a9c0c2b3fb934da2e00eab56e13), [vault tx 0x9f142e65…466f](https://sepolia.basescan.org/tx/0x9f142e65a22a80620f3b109a96e1e7ce299042e8993ee72f1e30338a3ac8466f). A real browser wallet was not used.
+
 Reader 1 paid 0.10 and got 0.05 back once reader 2 joined, so both ended at C/2. The simulator was not involved. KV events are not available over Modal, so rent is off.
 
 ## Earlier Base Sepolia pilot (previous operator)

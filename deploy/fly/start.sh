@@ -22,6 +22,10 @@ unset SPLITFILL_OPERATOR_KEYSTORE_BASE64 SPLITFILL_OPERATOR_PASSWORD
 export SPLITFILL_OPERATOR_KEYSTORE=/run/splitfill/operator.json
 export SPLITFILL_OPERATOR_PASSWORD_FILE=/run/splitfill/operator.password
 
+# The registrar key reaches only the claim service, never the other children.
+registrar_key="${SPLITFILL_REGISTRAR_KEY:-}"
+unset SPLITFILL_REGISTRAR_KEY
+
 children=()
 cleanup() {
   if (("${#children[@]}")); then kill "${children[@]}" 2>/dev/null || true; fi
@@ -50,6 +54,13 @@ for _ in $(seq 1 50); do
   (echo > /dev/tcp/127.0.0.1/18104) 2>/dev/null && break
   sleep 0.2
 done
+
+# Self-service claims run only when a registrar key and fleet resolver are configured.
+if [ -n "$registrar_key" ] && [ -n "${SPLITFILL_CLAIM_RESOLVER:-}" ]; then
+  (cd ens && exec env SPLITFILL_REGISTRAR_KEY="$registrar_key" gosu splitfill node --experimental-strip-types src/claim-server.ts) &
+  children+=("$!")
+fi
+unset registrar_key
 
 # Read-only MCP server (no buyer key is set here, so it has no buy tool).
 gosu splitfill sdk/python/.venv/bin/python agents/splitfill_mcp.py --http 18105 &
