@@ -1,0 +1,67 @@
+/* Pool ledger: stats and the rebate waterfall. */
+.pool-stats {
+  margin-bottom: 24px;
+}
+.waterfall {
+  margin: 24px 0;
+}
+.gain-list {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 420px;
+  overflow: auto;
+}
+.gain-list li {
+  display: grid;
+  grid-template-columns: 84px 1fr 96px;
+  align-items: center;
+  gap: 12px;
+  font-size: 13.5px;
+}
+.gain-list .who {
+  color: var(--muted);
+}
+.bar-wrap {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  min-width: 2px;
+}
+.gain-list .amt {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+#rent,
+#settlement {
+  margin-bottom: 24px;
+}
+.summary {
+  grid-template-columns: 1fr;
+}
+.chip {
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .pool-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .pool-stats .stat {
+    padding: 14px;
+  }
+  .pool-stats .stat strong {
+    font-size: 26px;
+  }
+}

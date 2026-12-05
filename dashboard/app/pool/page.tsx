@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import latency from "../../public/latency.json";
+import { rebate as rebateOf, usdc } from "../pricing";
 
 type Cohort = "urgent" | "batch";
 type Receipt = {
@@ -37,28 +38,20 @@ export default function PoolPage() {
   const [caseIndex, setCaseIndex] = useState(1);
   const [metric, setMetric] = useState<"p50" | "p95">("p50");
 
-  useEffect(() => {
-    let active = true;
-    async function refresh() {
-      try {
-        const response = await fetch("/demo.json", { cache: "no-store" });
-        if (!response.ok) throw new Error("Demo receipts unavailable");
-        const data: Demo = await response.json();
-        if (active) {
-          setDemo(data);
-          setError(false);
-        }
-      } catch {
-        if (active) setError(true);
-      }
+  const load = useCallback(async () => {
+    setError(false);
+    try {
+      const response = await fetch("/demo.json", { cache: "no-store" });
+      if (!response.ok) throw new Error("Demo receipts unavailable");
+      setDemo(await response.json());
+    } catch {
+      setError(true);
     }
-    void refresh();
-    const timer = setInterval(refresh, 2500);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const total = demo?.receipts.length ?? 0;
   const index = Math.min(position ?? total, total);
@@ -85,6 +78,19 @@ export default function PoolPage() {
   const gain = measurement.isolated[metric] / measurement.warm[metric];
   const cached = rows.filter((row) => row.cachedTokens > 0).length;
 
+  // Where the payment of read `index` went: the rebate each earlier reader gained from it.
+  const prefill = first ? BigInt(first.paid) : 0n;
+  const gains =
+    first && index >= 2
+      ? Array.from({ length: index - 1 }, (_, j) => ({
+          reader: j + 1,
+          gain: rebateOf(prefill, j + 1, index) - rebateOf(prefill, j + 1, index - 1),
+        })).reverse()
+      : [];
+  const split = gains.reduce((sum, g) => sum + g.gain, 0n);
+  const biggest = gains.reduce((m, g) => (g.gain > m ? g.gain : m), 1n);
+  const lastPaid = latest ? BigInt(latest.paid) : 0n;
+
   function toggleReplay() {
     if (playing) {
       setPlaying(false);
@@ -100,15 +106,64 @@ export default function PoolPage() {
       <main className="wrap page" id="overview">
         <div className="page-head">
           <p className="eyebrow">
-            <b>Pool</b> {demo ? `${demo.network} replay` : "replay"}
+            <b>Pool</b> recorded run
           </p>
           <h1>One prefill, thirty readers.</h1>
           <p>
-            Replay a recorded run. Every later reader pays less, and every
-            earlier reader gets a rebate. Measured latency and receipts below.
+            Replay a recorded run and watch each later reader pay less while
+            earlier readers get rebates. This is a recording, not a live pool.
           </p>
         </div>
-        <h2 className="replay-heading">30-reader demo replay</h2>
+
+        {error && (
+          <div className="notice" role="status">
+            <strong>The recorded run could not be loaded.</strong>
+            <p>Check your connection, then try again.</p>
+            <button type="button" className="btn" onClick={() => void load()}>
+              Try again
+            </button>
+          </div>
+        )}
+        {!demo && !error && (
+          <div className="agent-grid" aria-busy="true" aria-label="Loading the recorded run">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="agent-card skeleton-card">
+                <div className="skeleton" />
+                <div className="skeleton short" />
+              </div>
+            ))}
+          </div>
+        )}
+        {demo && (
+          <>
+            <div className="stats pool-stats" role="list">
+              <div className="stat" role="listitem">
+                <span className="chip">recorded</span>
+                <strong>{latest ? money(latest.founderNet) : "–"}</strong>
+                <p>what the first reader ends up paying, from {first ? money(first.paid) : "–"} test USDC</p>
+              </div>
+              <div className="stat" role="listitem">
+                <span className="chip">recorded</span>
+                <strong>
+                  {index}
+                  <small> / {demo.target}</small>
+                </strong>
+                <p>reads settled so far in the replay</p>
+              </div>
+              <div className="stat" role="listitem">
+                <span className="chip">recorded</span>
+                <strong>{cached}</strong>
+                <p>reads that reused cached tokens</p>
+              </div>
+              <div className="stat" role="listitem">
+                <span className="chip">recorded</span>
+                <strong>{rows.filter((row) => row.cohort === "urgent").length}</strong>
+                <p>urgent reads, queued ahead of batch reads</p>
+              </div>
+            </div>
+          </>
+        )}
+        {demo && (<>
         <div className="summary">
           <section className="founder card" aria-labelledby="founder">
             <div className="founder-top">
@@ -149,29 +204,6 @@ export default function PoolPage() {
               <span>READ {index || "—"}</span>
             </div>
           </section>
-          <section className="card pool" aria-labelledby="pool">
-            <h2 id="pool">Demo pool activity</h2>
-            <div className="pool-number">
-              <strong>{index}</strong>
-              <span>/ {demo?.target ?? 30} settled</span>
-            </div>
-            <progress
-              aria-label="Settled reads"
-              value={index}
-              max={demo?.target ?? 30}
-            />
-            <dl>
-              <div>
-                <dt>Reads with cache hits</dt>
-                <dd>{cached}</dd>
-              </div>
-              <div>
-                <dt>Urgent reads</dt>
-                <dd>{rows.filter((row) => row.cohort === "urgent").length}</dd>
-              </div>
-            </dl>
-            <p className="detail">Anvil settlement · Mock inference</p>
-          </section>
         </div>
 
         <div className="replay" aria-label="Demo playback">
@@ -204,9 +236,36 @@ export default function PoolPage() {
             Latest
           </button>
         </div>
-        {error && (
-          <p role="status">Demo receipts are temporarily unavailable.</p>
-        )}
+
+        <section className="card waterfall" aria-labelledby="waterfall-title">
+          <div className="section-head">
+            <div>
+              <h2 id="waterfall-title">Where read {index || "–"} went</h2>
+              <p>
+                {index >= 2
+                  ? `Read ${index} paid ${usdc(lastPaid)}. It was split among the ${index - 1} earlier ${index - 1 === 1 ? "reader" : "readers"}${index >= 3 ? ", and every one of them gets the same slice, C/(k×(k−1))" : ""}. ${usdc(lastPaid - split)} stayed in the vault as rounding dust.`
+                  : index === 1
+                    ? "The first read pays for the prefill, so there is nothing to split yet. Move the slider to see how later reads are shared."
+                    : "Move the slider to a settled read to see how its payment was split."}
+              </p>
+            </div>
+            <span className="chip">recorded, from the contract math</span>
+          </div>
+          {gains.length > 0 && (
+            <ol className="gain-list" aria-label={`How read ${index} was split`}>
+              {gains.map((g) => (
+                <li key={g.reader}>
+                  <span className="who">Reader {g.reader}</span>
+                  <span className="bar-wrap" aria-hidden="true">
+                    <span className="bar-fill" style={{ width: `${Number((g.gain * 1000n) / biggest) / 10}%` }} />
+                  </span>
+                  <span className="amt">+{usdc(g.gain)}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+        </>)}
 
         <section
           className="card latency"
@@ -357,6 +416,20 @@ export default function PoolPage() {
             )}
           </div>
         </section>
+        <section className="card" id="rent" aria-labelledby="rent-title">
+          <div className="section-head">
+            <div>
+              <h2 id="rent-title">Rent</h2>
+              <p>
+                Rent needs the vLLM KV event stream, which a hosted endpoint
+                such as Modal does not expose. It is off in this deployment, so
+                there is nothing to chart. The recorded run above shows
+                settlement only.
+              </p>
+            </div>
+            <span className="chip">not running</span>
+          </div>
+        </section>
         <section
           className="card settlement"
           id="settlement"
@@ -364,8 +437,11 @@ export default function PoolPage() {
         >
           <div className="section-head">
             <div>
-              <h2 id="settlement-title">Base Sepolia smoke test</h2>
-              <p>Two live x402 reads with simulated inference.</p>
+              <h2 id="settlement-title">Earlier Base Sepolia pilot</h2>
+              <p>
+                Two real x402 reads with simulated inference, on the previous
+                deployment. Those contracts are read-only evidence now.
+              </p>
             </div>
             <a
               className="proof-link"
