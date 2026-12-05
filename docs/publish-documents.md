@@ -3,9 +3,9 @@
 Status:
 
 - Stage 1 (a publish fee, then a separate read) is live on Base Sepolia since 2026-12-06. See docs/base-sepolia.md.
-- Stage 2 ([one payment for the fee and the first read](#one-payment-for-the-fee-and-the-first-read)) is built and tested on a local Anvil chain (`bench/publish_demo.py`, part of `just check`). It is not deployed. A fee settled by the live x402.org facilitator in one payment of C + fee has not been tested.
+- Stage 2 ([one payment for the fee and the first read](#one-payment-for-the-fee-and-the-first-read)) is live on Base Sepolia since 2026-12-05. One transfer of 110000 units settled through the live x402.org facilitator, the vault recorded reader 1 at 100000, and a second wallet joined at C/2 with no fee. See docs/base-sepolia.md. It is also covered on a local Anvil chain (`bench/publish_demo.py`, part of `just check`).
 
-Both are off by default (`SPLITFILL_PUBLISH_ENABLED`).
+The code default is off (`SPLITFILL_PUBLISH_ENABLED`). Production turns it on in `deploy/fly/fly.toml` with a fee of 10000 units and a cap of 20 pools.
 
 ## The idea
 
@@ -176,12 +176,12 @@ Every user-published pool carries `published_by` in `GET /v1/pools`, `GET /v1/po
 
 ## What the owner must decide
 
-Each of these needs the owner, Fly access or funds, so none is done:
+Done: publishing is on in production, stage 2 is deployed, and one payment of C + fee has settled through the live facilitator. Still open, and each needs the owner:
 
-1. **Deploy stage 2.** Stage 1 is on in production. Stage 2 needs a new gateway and bridge build on Fly (`fly deploy`) and a Vercel redeploy for `/publish`. No new variable. Then settle one payment of C + fee on Base Sepolia with a funded wallet, and check the facilitator signer's ETH first (docs/base-sepolia.md).
+1. **Facilitator gas.** The public facilitator's only signer ran out of Base Sepolia ETH once, which made every read and publish fail. `just preflight` checks it. A self-hosted facilitator is not built.
 2. **The fee.** 10000 is the requested default. Lower it toward the measured gas once the operator has a few real registrations on Base Sepolia.
-3. **The x402.org facilitator and fee terms.** The local run uses a stand-in facilitator. The live one already settles reads that carry `extra.splitfill`, and the fee terms use the same shape, but no publish fee has been settled on Base Sepolia yet. Test one with a funded wallet before announcing the feature.
-4. **The pool cap.** 50 is the requested default. Measure how many documents the Modal L4 keeps warm before raising it.
+3. **The fee terms.** Settled live: the fee alone (stage 1) and C + fee (stage 2) both went through x402.org on Base Sepolia.
+4. **The pool cap.** Production uses 20 (the code default is 50). Measure how many documents the Modal L4 keeps warm before raising it.
 5. **Takedowns.** Decide who handles a takedown request and where people send one. The unpublish endpoint is the tool, but there is no public contact yet.
 6. **A refund path for stage 2.** If someone else is recorded as reader 1 between registration and the founder's vault record, the founder has paid C + fee for no read. Only a hand listing by the operator can cause it. No automatic refund is built. Decide whether a manual refund from `payTo` is enough.
 7. **One operator key in two places.** The bridge and `serving/market_operator.py` both sign with the operator key. Do not run the operator tool while the bridge is registering a pool, or the two can pick the same nonce. This was already true for vault anchors.

@@ -238,10 +238,10 @@ Run `just preflight` before a demo. It checks the gateway, the facilitator's gas
 
 ## Ecosystem integrations
 
-- **Base:** contracts and x402 USDC settlement on Base Sepolia; optional small Base mainnet run.
+- **Base:** contracts and x402 USDC settlement on Base Sepolia. Testnet only: no mainnet run was made.
 - **ENS (ENSv2, Sepolia):** `splitfill.eth` is registered on Sepolia. The SDK finds the gateway by name and pays only if the 402 `payTo` equals the address the name resolves to. The gateway shows a payer's name as verified only when the name lists the payer's account and the account's [ENSIP-28](https://docs.ens.domains/ensip/28) consent is onchain and valid. Reader agents are owned subnames of the parent, each held by its own wallet, and a weak reader can be pruned. One text key can be delegated to the gateway wallet with Enhanced Access Control. The name links to an ERC-8004 registry entry with [ENSIP-25](https://docs.ens.domains/ensip/25). Records follow ENSIP-24, 26 and 31. Status: live on Sepolia. `just ens-check` verifies it read-only: five readers owned by their own wallets with valid consents, the ERC-8004 link, the gateway records and the delegation. The gateway behind it is live at https://www.splitfill.xyz and has settled a real paid read on Base Sepolia. The on-chain endpoint record still needs updating to that URL by the owner, so a name-only lookup does not reach the live gateway yet. See [docs/ens-identity.md](docs/ens-identity.md).
-- **Hedera (optional):** a second x402 `exact` route on `hedera:testnet` using `@x402/hedera`.
-- **ERC-8004 (optional):** register the gateway in the Identity Registry.
+- **Hedera:** not built. It would be a second x402 `exact` route on `hedera:testnet`.
+- **ERC-8004:** the gateway is registered as agent #11688 on Sepolia, and `splitfill.eth` links to it with ENSIP-25.
 
 ## Security and trust model for the target architecture
 
@@ -255,7 +255,10 @@ Run `just preflight` before a demo. It checks the gateway, the facilitator's gas
 
 - The provider is trusted for availability and partly for honesty.
 - vLLM eviction is LRU at block level. True pinning needs LMCache or keepalive reads.
-- Only public documents. Private content must never be pooled.
+- Only public documents. Private content must never be pooled. Nothing proves that a user-published document is public, so those pools are labelled unreviewed.
+- Settlement goes through the public x402.org facilitator. Its single gas wallet ran dry once and every payment failed until it was topped up. Run `just preflight` before a demo.
+- The GPU scales to zero after 5 idle minutes. The first request after that can answer 502 while it wakes, and the first answers come from a cold cache.
+- Most readers so far are wallets the team controls.
 
 ## Prior art and references
 
