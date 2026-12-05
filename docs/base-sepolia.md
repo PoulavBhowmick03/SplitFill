@@ -100,6 +100,10 @@ A browser read through `https://www.splitfill.xyz/market` used a mocked injected
 
 A second browser session (mocked wallet again) claimed `web-two.splitfill.eth` at `/claim` on real Ethereum Sepolia, then bought from `/market` with that name: the receipt shows "Verified ENS identity: web-two.splitfill.eth", paid 14286 units, 13 seconds. A repeat purchase from a wallet that already joined the epoch gets HTTP 409 "reader already joined this epoch", and the page now says so and clears the saved authorization instead of retrying.
 
+Four public sample documents (`fixtures/docs/`, sources and licences in the README there) were registered on this registry and published to the live gateway on 2026-12-05, so `/market` lists five pools. Pool ids: EIP-3009 `0xd1107b2d…da8a`, arXiv 2502.07776 abstract `0xaa06942d…9e2c`, Gettysburg Address `0x5b3b8d06…14f0`, BLS employment release `0x03500bac…ff9b`. A first read of the Gettysburg pool through the SDK settled in 12 seconds: reader index 1, 100000 units, [payment tx 0x95cb8247…f5b0](https://sepolia.basescan.org/tx/0x95cb82470af53fb1ba5dba01799cb44b1808c7871e1011b5f968d2221ca8f5b0), [vault tx 0xef346ec1…dc31](https://sepolia.basescan.org/tx/0xef346ec1a7c1dd636c776227d4d48c8173e37d4129cc19710e45d0026441dc31). One earlier browser attempt on the same pool never settled: the gateway's bridge made its single settle call to the public x402.org facilitator, nothing moved, and the authorization expired unpaid. The identical wallet and pool succeeded minutes later. The cause was not identified.
+
+The vLLM engine now runs behind a bearer-key middleware (`serving/vllm_auth.py`, from Ishita's fix): every route except `/health` returns 401 without the key, checked against `/v1/models`, `/invocations`, `/tokenize` and `/metrics`.
+
 Reader 1 paid 0.10 and got 0.05 back once reader 2 joined, so both ended at C/2. The simulator was not involved. KV events are not available over Modal, so rent is off.
 
 ## Earlier Base Sepolia pilot (previous operator)
