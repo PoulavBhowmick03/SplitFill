@@ -92,6 +92,8 @@ Two real paid reads went through `https://www.splitfill.xyz` on the pool `0xc7a8
 | Reader 1 rebate | claimable 50000 units before the claim, 0 after |
 | Claim | [0x30d4db82…8400](https://sepolia.basescan.org/tx/0x30d4db82202c73386bdadfb9f1fb87be389eda94546e3fa9b9bf68a48f8d8400), reader 1 USDC 400000 to 450000 |
 
+Read 3 went through the by-name SDK path (`agents/market_buy.py --gateway-name splitfill.eth --agent-name reader-3.splitfill.eth`). The SDK resolved the gateway and its `payTo` from Sepolia, then the gateway's ENS verifier confirmed the claimed name from the on-chain consent. The receipt reports `verified_name: reader-3.splitfill.eth`, reader index 3, price 33334 units, `cached_tokens` 128, [payment tx 0xd0d3051f…cbc5](https://sepolia.basescan.org/tx/0xd0d3051f6cc3100182334b8f4977d7450d4e770d9cfd651362f2946b4027cbc5) and [vault tx 0x0250c92d…c7df](https://sepolia.basescan.org/tx/0x0250c92d357c2fe67f265038c6b2c9466efb536634d5c70e40d86cc2b1d5c7df). The answer took about 7.5 minutes after the quote, because the bridge waits for Base Sepolia's `safe` block before it writes the vault record.
+
 Reader 1 paid 0.10 and got 0.05 back once reader 2 joined, so both ended at C/2. The simulator was not involved. KV events are not available over Modal, so rent is off.
 
 ## Earlier Base Sepolia pilot (previous operator)
