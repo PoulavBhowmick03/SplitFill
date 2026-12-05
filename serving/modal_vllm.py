@@ -1,6 +1,6 @@
 """Run the SplitFill vLLM engine on Modal.
 
-Same engine and model as serving/vllm-gpu.sh: the pinned vLLM image, Qwen2.5 1.5B
+Same engine version and model as serving/vllm-gpu.sh: vLLM 0.32.0, Qwen2.5 1.5B
 at a fixed revision, prefix caching and prompt token details on. The gateway
 needs one replica that stays warm, because the prefix cache lives in that
 replica. A second replica would hold a second, empty cache.
@@ -23,29 +23,37 @@ import subprocess
 
 import modal
 
-# Pinned like serving/vllm-gpu.sh.
-IMAGE = (
-    "vllm/vllm-openai:v0.32.0"
-    "@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
-)
+# The same engine version as serving/vllm-gpu.sh. Modal could not find a Python in the
+# stock vllm/vllm-openai image, so vLLM is installed from PyPI onto a CUDA base, as
+# Modal's own vLLM example does.
+VLLM_VERSION = "0.32.0"
+CUDA_BASE = "nvidia/cuda:12.9.0-devel-ubuntu22.04"
 MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
 # The gateway pool names its model by one of these aliases.
 SERVED_NAMES = ["splitfill-a", "splitfill-b"]
 GPU = os.environ.get("SPLITFILL_MODAL_GPU", "L4")
+MIN_CONTAINERS = int(os.environ.get("SPLITFILL_MODAL_MIN", "1"))
 PORT = 8000
 MINUTES = 60
 
 app = modal.App("splitfill-vllm")
-image = modal.Image.from_registry(IMAGE).entrypoint([])
+image = (
+    modal.Image.from_registry(CUDA_BASE, add_python="3.12")
+    .entrypoint([])
+    .uv_pip_install(f"vllm=={VLLM_VERSION}")
+    .env({"HF_XET_HIGH_PERFORMANCE": "1"})  # faster model downloads
+)
 hf_cache = modal.Volume.from_name("splitfill-hf-cache", create_if_missing=True)
 
 
 @app.server(
     image=image,
     gpu=GPU,
-    # One warm replica. More would split the prefix cache.
-    min_containers=1,
+    # One warm replica. More would split the prefix cache. A warm GPU bills all the
+    # time it runs, so set SPLITFILL_MODAL_MIN=0 outside the demo window. The cache
+    # is lost whenever the container stops, and the first read then waits for a cold start.
+    min_containers=MIN_CONTAINERS,
     max_containers=1,
     scaledown_window=20 * MINUTES,
     startup_timeout=15 * MINUTES,

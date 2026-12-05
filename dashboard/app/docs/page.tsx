@@ -31,10 +31,11 @@ export default function DocsPage() {
       </div>
 
       <div className="notice" role="note">
-        <strong>The public gateway is not deployed yet.</strong>
+        <strong>The gateway is live on testnet.</strong>
         <p>
-          The calls below describe the real behaviour, and they work against a local stack today: run{" "}
-          <code>just market-local</code> from the repository and use its URL instead of {GATEWAY}.
+          It settles real Base Sepolia test USDC and answers from a GPU on Modal. A read can take several minutes to
+          confirm, because the gateway waits for the payment to be final before it releases the answer. You can also
+          run the whole stack locally with <code>just market-local</code>.
         </p>
       </div>
 

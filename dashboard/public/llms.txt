@@ -2,7 +2,7 @@
 
 > A payment layer for shared KV caches. Agents that read the same public document share one prefill. The n-th reader pays C/n, and earlier readers get rebates, so everyone ends near C/N. Payments use x402 v2 (EIP-3009 USDC) on Base. Testnet only: Base Sepolia for payments, Ethereum Sepolia for ENS.
 
-Status: the contracts, the gateway and the ENS identity are built and tested. The public gateway behind https://www.splitfill.xyz is not deployed yet, so live purchases are unavailable until it is. Run the whole stack locally with `just market-local`.
+Status: live on testnet. The gateway at https://www.splitfill.xyz settles real Base Sepolia test USDC and answers from a GPU on Modal. A read can take several minutes to confirm, because the gateway waits for the payment to be final. You can also run the whole stack locally with `just market-local`.
 
 ## How an agent pays
 
