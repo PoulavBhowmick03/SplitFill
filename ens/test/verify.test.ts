@@ -21,6 +21,13 @@ import {
   keyResource,
   ROLE_SET_TEXT,
 } from "../src/delegate.ts";
+import {
+  agentCard,
+  cardDataUri,
+  parseCardUri,
+  registrationKey,
+  verifyAgentLink,
+} from "../src/agent-registry.ts";
 import { planFleet } from "../src/fleet.ts";
 import { createVerifierServer } from "../src/server.ts";
 import {
@@ -51,6 +58,7 @@ function reader(records: Records, resolver = true): EnsReader {
   return {
     hasResolver: async () => resolver,
     data: async (_name, _node, key) => records.get(key) ?? "0x",
+    text: async () => "",
   };
 }
 
@@ -395,4 +403,39 @@ test("delegation grants one text key through grantSetterRoles, revokes by resour
   // The resource of a text key is keccak256 of its bytes, per the ENSv2 docs.
   assert.equal(keyResource("avatar"), BigInt(keccak256(toHex("avatar"))));
   assert.equal(ROLE_SET_TEXT, 1n << 4n);
+});
+
+test("ENSIP-25 key matches the spec's own example", () => {
+  assert.equal(
+    registrationKey("0x8004A169FB4a3325136EB29fA0ceB6D2e539a432", 1, 167n),
+    "agent-registration[0x000100000101148004a169fb4a3325136eb29fa0ceb6d2e539a432][167]",
+  );
+});
+
+test("agent link: record present and registry entry names the same ENS name", async () => {
+  const registry = "0x8004A818BFB912233c491871b3d84c89A494BD9e";
+  const name = "splitfill.eth";
+  const key = registrationKey(registry, ENS_CHAIN, 11681n);
+  const card = agentCard({ name: "SplitFill gateway", description: "d", endpoint: "https://e.example", ensName: name });
+  const withText = (texts: Record<string, string>): EnsReader => ({
+    hasResolver: async () => true,
+    data: async () => "0x",
+    text: async (_n, _node, k) => texts[k] ?? "",
+  });
+  const base = { name, chainId: ENS_CHAIN, agentId: 11681n, readCard: async () => card };
+
+  assert.deepEqual(await verifyAgentLink({ ...base, reader: withText({ [key]: "1" }) }), { linked: true });
+  assert.deepEqual(await verifyAgentLink({ ...base, reader: withText({}) }), { linked: false, reason: "no_record" });
+  // A record for a different agent id does not link this one.
+  assert.deepEqual(
+    await verifyAgentLink({ ...base, reader: withText({ [registrationKey(registry, ENS_CHAIN, 1n)]: "1" }) }),
+    { linked: false, reason: "no_record" },
+  );
+  const other = agentCard({ name: "x", description: "d", endpoint: "https://e.example", ensName: "evil.eth" });
+  assert.deepEqual(
+    await verifyAgentLink({ ...base, reader: withText({ [key]: "1" }), readCard: async () => other }),
+    { linked: false, reason: "card_names_another_name" },
+  );
+  assert.deepEqual(parseCardUri(cardDataUri(card)), card);
+  assert.equal(parseCardUri("https://example.com/a.json"), null);
 });

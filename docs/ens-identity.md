@@ -89,9 +89,23 @@ just ens-apply /tmp/grant.json            # dry run, then --send
 
 Scope caveat from the docs: a scoped grant covers that key on every name the resolver instance serves. Scope to specific names by serving them from their own resolver instance. That is not built.
 
-## 7. Rehearsal on a fork
+## 7. Owned subnames (the reader fleet as a subtree)
 
-`SPLITFILL_ENS_OWNER=<owner address> just ens-rehearse` forks Sepolia into a local Anvil node, impersonates the owner, and runs the whole flow on the fork only: gateway records, a fleet of readers with signed ENSIP-28 consents, the key-scoped delegation with one allowed and one rejected write, and verification of every reader through the real Universal Resolver. Nothing is sent to Sepolia.
+`ens/src/subnames.ts` builds the ENSv2 steps, using the Sepolia ENSv2 addresses from the ENS deployments page (ETHRegistry, VerifiableFactory, UserRegistryImpl):
 
-Result on 2026-12-05 against the live `splitfill.eth` resolver: 5 of 5 readers verified, the delegated write was rejected before the grant and allowed after it, any other key stayed rejected, and a stranger's claim was rejected. The Python SDK read the same state and returned the endpoint, payTo, context and payment preference with nothing hard-coded.
+1. Deploy a UserRegistry proxy for the parent through the VerifiableFactory. The address comes from the `ProxyDeployed` event. A predicted address is not used: the docs' formula did not reproduce an existing resolver's address, so it is unverified.
+2. `ETHRegistry.setSubregistry(labelhash("splitfill"), registry)` attaches it.
+3. `registry.register(label, owner, subregistry, resolver, roleBitmap, expiry)` once per reader, with the reader's own wallet as owner.
+4. Prune: `unregister(labelhash)` plus blanking the reader's two ENSIP-28 records. Unregistering alone leaves the records on the shared resolver, which the parent's resolver would still serve.
 
+## 8. ENSIP-25: link the name to an ERC-8004 registry entry
+
+`ens/src/agent-registry.ts`. The registry is the ERC-8004 identity registry on Sepolia, `0x8004A818BFB912233c491871b3d84c89A494BD9e` (checked onchain: name "AgentIdentity", version 2.0.0). The agent card is carried as a `data:` URI, so it needs no hosting. It names the ENS name and the gateway endpoint. The name owner then sets the text record `agent-registration[<erc7930 registry>][<agentId>]` to `1`. A verifier starts from the registry entry, reads that record on the claimed name, and also checks that the entry's card names the same ENS name. The spec's own example key is a test vector.
+
+## 9. One command for everything
+
+`just ens-rehearse` forks Sepolia into a local Anvil node, impersonates the owner, and runs the whole flow on the fork only: gateway records, a reader fleet with signed ENSIP-28 consents, owned subnames, key-scoped delegation with one allowed and one rejected write, an ENSIP-25 link, verification of every reader through the real Universal Resolver, and a prune-and-regrow cycle. Needs `SPLITFILL_ENS_OWNER=<owner address>`. Nothing is sent to Sepolia.
+
+`just ens-provision <Sepolia RPC>` runs the same flow on real Sepolia with a testnet key. It needs `SPLITFILL_SMOKE_KEY`, `SPLITFILL_GATEWAY_URL`, `SPLITFILL_PAY_TO` and `SPLITFILL_GATEWAY_WALLET`. It refuses to start without Sepolia ETH on the sender, skips the destructive prune demo, and keeps reader wallet keys in `ens/.fleet/keys.json` (gitignored). Set `SPLITFILL_AGENT_ID` to reuse an existing registry entry on a rerun.
+
+Last fork run, 2026-12-05, against the live `splitfill.eth` resolver: 5 of 5 readers verified and owned by their own wallets, a stranger rejected, the delegated key write rejected before the grant and allowed after it, any other key still rejected, a pruned reader rejected and a regrown one verified, and the registry entry linked to the name while a different entry was not. The Python SDK read the same name and returned the endpoint, payTo, context and payment preference with nothing hard-coded.

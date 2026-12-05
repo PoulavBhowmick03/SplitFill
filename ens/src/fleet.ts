@@ -31,11 +31,13 @@ export async function planFleet(spec: {
   accountChainId: number;
   ensChainId: number;
   expiresAt: bigint;
+  /** Number of the first reader. Use it to regrow readers after pruning. */
+  firstIndex?: number;
 }): Promise<FleetAgent[]> {
   const agents: FleetAgent[] = [];
   for (const [i, key] of spec.keys.entries()) {
     const signer = privateKeyToAccount(key);
-    const name = `reader-${i + 1}.${spec.parent}`.toLowerCase();
+    const name = `reader-${i + (spec.firstIndex ?? 1)}.${spec.parent}`.toLowerCase();
     const node = namehash(name);
     const signature = await signer.signTypedData(
       consentTypedData({

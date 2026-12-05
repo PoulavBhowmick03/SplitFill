@@ -103,5 +103,11 @@ ens-rehearse rpc="https://ethereum-sepolia-rpc.publicnode.com":
             http://127.0.0.1:8546 && break
         sleep 1
     done
-    cd ens && pnpm rehearse http://127.0.0.1:8546
+    cd ens && pnpm provision http://127.0.0.1:8546
+
+# REAL Sepolia transactions: the same flow as ens-rehearse, sent with a testnet key.
+# Needs SPLITFILL_SMOKE_KEY, SPLITFILL_GATEWAY_URL, SPLITFILL_PAY_TO, SPLITFILL_GATEWAY_WALLET.
+# Run `just ens-rehearse` first.
+ens-provision rpc:
+    cd ens && pnpm provision {{rpc}} --live
 

@@ -36,6 +36,7 @@ const UNIVERSAL_RESOLVER_ABI = parseAbi([
 const PROFILE_ABI = parseAbi([
   "function addr(bytes32 node) view returns (address)",
   "function data(bytes32 node, string key) view returns (bytes)",
+  "function text(bytes32 node, string key) view returns (string)",
 ]);
 
 // ENSIP-28 consent message. See https://docs.ens.domains/ensip/28.
@@ -80,6 +81,8 @@ export type EnsReader = {
   hasResolver(name: string, node: Hex): Promise<boolean>;
   /** ENSIP-24 data record. "0x" when absent or unsupported. */
   data(name: string, node: Hex, key: string): Promise<Hex>;
+  /** ENSIP-5 text record. "" when absent or unsupported. */
+  text(name: string, node: Hex, key: string): Promise<string>;
 };
 
 export type ConsentCheck = {
@@ -253,6 +256,21 @@ export function createRpcEnsReader(
         return value;
       } catch {
         return "0x";
+      }
+    },
+    async text(name, node, key) {
+      const outcome = await profile(
+        name,
+        encodeFunctionData({ abi: PROFILE_ABI, functionName: "text", args: [node, key] }),
+      );
+      if (outcome.kind !== "ok") {
+        return "";
+      }
+      try {
+        const [value] = decodeAbiParameters([{ type: "string" }], outcome.result);
+        return value;
+      } catch {
+        return "";
       }
     },
   };
