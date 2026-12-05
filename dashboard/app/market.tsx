@@ -81,11 +81,16 @@ export function Market() {
       const data: { pools: Pool[] } = await response.json();
       setAvailability(data.pools.length ? undefined : "empty");
       setPools(data.pools);
-      setSelected((id) =>
-        data.pools.some((pool) => pool.pool_id === id)
-          ? id
-          : (data.pools[0]?.pool_id ?? ""),
-      );
+      setSelected((id) => {
+        // /market/?pool=<id> opens that pool first, for example after /publish.
+        const wanted =
+          id ||
+          new URLSearchParams(location.search).get("pool")?.toLowerCase() ||
+          "";
+        return data.pools.some((pool) => pool.pool_id === wanted)
+          ? wanted
+          : (data.pools[0]?.pool_id ?? "");
+      });
     } catch {
       setAvailability("unavailable");
     }
