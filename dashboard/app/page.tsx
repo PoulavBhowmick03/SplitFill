@@ -330,22 +330,24 @@ export default function Page() {
             role="region"
             aria-label="Scrollable read receipts"
           >
-            <table>
+            <table role="table" aria-label="Demo read receipts">
               <thead>
-                <tr>
-                  <th>Read</th>
-                  <th>Analyst</th>
-                  <th>Queue</th>
-                  <th>Question</th>
-                  <th>Cached tokens</th>
-                  <th>Paid · USDC</th>
+                <tr role="row">
+                  <th role="columnheader">Read</th>
+                  <th role="columnheader">Analyst</th>
+                  <th role="columnheader">Queue</th>
+                  <th role="columnheader">Question</th>
+                  <th role="columnheader">Cached tokens</th>
+                  <th role="columnheader">Paid · USDC</th>
                 </tr>
               </thead>
               <tbody>
                 {visible.map((row) => (
-                  <tr key={row.index}>
-                    <td>{row.index}</td>
-                    <td>
+                  <tr key={row.index} role="row">
+                    <td role="cell" data-label="Read">
+                      {row.index}
+                    </td>
+                    <td role="cell" data-label="Analyst">
                       {row.verifiedName ? (
                         <>
                           <span className="ens-badge">{row.verifiedName}</span>
@@ -355,20 +357,24 @@ export default function Page() {
                         row.arrival
                       )}
                     </td>
-                    <td>
+                    <td role="cell" data-label="Queue">
                       <span className={`cohort ${row.cohort}`}>
                         {row.cohort}
                       </span>
                     </td>
-                    <td>
+                    <td role="cell" data-label="Question">
                       {row.question}
                       <code title={row.transaction}>
                         {row.transaction.slice(0, 10)}…
                         {row.transaction.slice(-6)}
                       </code>
                     </td>
-                    <td>{row.cachedTokens}</td>
-                    <td>{money(row.paid)}</td>
+                    <td role="cell" data-label="Cached tokens">
+                      {row.cachedTokens}
+                    </td>
+                    <td role="cell" data-label="Paid · USDC">
+                      {money(row.paid)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

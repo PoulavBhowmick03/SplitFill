@@ -859,3 +859,58 @@ tbody tr:nth-child(even) {
   }
 }
 
+@media (max-width: 700px) {
+  /* Receipts become cards. Roles on the table keep it a table for screen readers. */
+  .receipts table {
+    min-width: 0;
+    display: block;
+  }
+  .receipts tbody {
+    display: block;
+  }
+  .receipts thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .receipts tbody tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 14px;
+    padding: 12px 4px;
+    border-bottom: 1px solid #e8dfd1;
+  }
+  .receipts td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .receipts td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .receipts td:nth-child(4) {
+    grid-column: 1 / -1;
+    order: -1;
+    min-width: 0;
+  }
+  .receipts td:nth-child(4)::before {
+    display: none;
+  }
+}
+@media (max-width: 700px) {
+  .receipts td {
+    text-align: left;
+  }
+  .receipts td:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
