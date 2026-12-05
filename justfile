@@ -1,5 +1,8 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
+# Ethereum Sepolia, where splitfill.eth lives. Override by exporting your own URL.
+export SPLITFILL_ENS_RPC_URL := env_var_or_default("SPLITFILL_ENS_RPC_URL", "https://ethereum-sepolia-rpc.publicnode.com")
+
 default:
     @just --list
 
