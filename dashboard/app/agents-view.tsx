@@ -132,7 +132,9 @@ function DirectoryView() {
       {state.phase === "missing" && (
         <div className="notice" role="status">
           <strong>{state.name} has no address record on Sepolia.</strong>
-          <p>Nothing to show yet. The names are written by `just ens-provision`.</p>
+          <p>
+            Nothing to show yet. The names are written by <code>just ens-provision</code>.
+          </p>
         </div>
       )}
 

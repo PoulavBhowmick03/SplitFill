@@ -216,9 +216,9 @@ export function PoolCurve() {
         <line className="fair-line" x1={PAD.left} x2={W - PAD.right} y1={y(fair)} y2={y(fair)} />
         <text
           className="fair-label"
-          x={readers > 22 ? W - PAD.right : PAD.left + readers * slot + 10}
-          y={y(fair) - 6}
-          textAnchor={readers > 22 ? "end" : "start"}
+          x={readers > 16 ? W - PAD.right : PAD.left + readers * slot + 10}
+          y={readers <= 2 ? y(fair) + 14 : y(fair) - 6}
+          textAnchor={readers > 16 ? "end" : "start"}
         >
           fair share C/{readers}
         </text>

@@ -125,7 +125,7 @@ export default function PoolPage() {
           </div>
         )}
         {!demo && !error && (
-          <div className="agent-grid" role="status" aria-busy="true" aria-label="Loading the recorded run">
+          <div className="skeleton-grid" role="status" aria-busy="true" aria-label="Loading the recorded run">
             {[0, 1, 2].map((i) => (
               <div key={i} className="agent-card skeleton-card">
                 <div className="skeleton" />
@@ -444,7 +444,7 @@ export default function PoolPage() {
               </p>
             </div>
             <a
-              className="proof-link"
+              className="btn"
               target="_blank"
               rel="noreferrer"
               href={claim}

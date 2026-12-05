@@ -17,7 +17,7 @@ WORKDIR /app
 COPY sdk/python sdk/python
 RUN uv sync --project sdk/python --locked --no-dev --no-editable
 COPY --from=gateway /build/target/release/splitfill-gateway /usr/local/bin/splitfill-gateway
-COPY serving/facilitated_settlement.py serving/market_alert.py serving/market_snapshot.py serving/
+COPY serving/facilitated_settlement.py serving/local_facilitator.py serving/market_alert.py serving/market_snapshot.py serving/
 # The simulator runs only when no real engine is attached (VLLM_URL unset).
 COPY serving/mock-vllm/pyproject.toml serving/mock-vllm/uv.lock serving/mock-vllm/mock_vllm.py serving/mock-vllm/
 RUN uv sync --project serving/mock-vllm --locked --no-dev

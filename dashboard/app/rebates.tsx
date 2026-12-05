@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useToast } from "./toast";
 import {
   address,
   addressWord,
@@ -13,6 +14,8 @@ import {
   type Network,
   type WalletState,
 } from "./wallet";
+
+const short = (value: string) => `${value.slice(0, 6)}…${value.slice(-4)}`;
 
 export type RebateRead = {
   pool: string;
@@ -65,9 +68,11 @@ export function Rebates({
   refreshBalance: () => Promise<void>;
   onUnauthorized: () => void;
 }) {
+  const toast = useToast();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [selection, setSelection] = useState("");
   const [available, setAvailable] = useState<{ id: string; amount: bigint }>();
+  const [claimedTx, setClaimedTx] = useState<{ id: string; tx: string }>();
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -140,11 +145,29 @@ export function Rebates({
           return;
         }
         persist({ ...record, transaction: undefined });
-        setNotice(
-          receipt.status === "0x1"
-            ? `Rebate claimed. Transaction ${record.transaction}`
-            : "The claim reverted. Check the available amount before retrying.",
-        );
+        if (receipt.status === "0x1") {
+          setClaimedTx({ id: id(entry), tx: record.transaction });
+          setNotice("Rebate claimed.");
+          toast({
+            tone: "success",
+            title: "Rebate claimed",
+            body: `Pool ${record.pool.slice(0, 10)}… · Epoch ${record.epoch}`,
+            ...(network.chainId !== 31337
+              ? {
+                  links: [
+                    {
+                      label: "Claim transaction",
+                      href: `https://sepolia.basescan.org/tx/${record.transaction}`,
+                    },
+                  ],
+                }
+              : {}),
+          });
+        } else {
+          setNotice(
+            "The claim reverted. Check the available amount before retrying.",
+          );
+        }
         setAvailable({ id: id(entry), amount: await amount() });
         await refreshBalance();
         return;
@@ -230,40 +253,88 @@ export function Rebates({
   if (!entries.length) return null;
   const current =
     entry && available?.id === id(entry) ? available.amount : undefined;
+  const savedPayers = Array.from(
+    new Set(entries.map((row) => short(row.payer))),
+  ).join(", ");
+  const activeClaimTx =
+    entry && claimedTx?.id === id(entry) ? claimedTx.tx : undefined;
+
   return (
-    <div className="wallet-panel rebate-panel" aria-labelledby="rebates-title">
-      <h3 id="rebates-title">My rebates</h3>
+    <div className="wallet-box" aria-labelledby="rebates-title">
+      <div className="wallet-top">
+        <div className="wallet-meta">
+          <h3 id="rebates-title">My rebates</h3>
+          {current !== undefined && current > 0n && (
+            <span className="badge ok">Claimable</span>
+          )}
+        </div>
+        <span className="muted">
+          {owned.length} {owned.length === 1 ? "read" : "reads"} in this wallet
+        </span>
+      </div>
       {!entry ? (
-        <p>Connect the wallet that bought the read to see its rebates.</p>
+        <p className="wallet-note">
+          Connect the wallet that bought the read ({savedPayers}) to inspect and
+          claim its rebates.
+        </p>
       ) : (
         <>
-          <label htmlFor="rebate-read">Paid read</label>
-          <select
-            id="rebate-read"
-            value={id(entry)}
-            disabled={busy}
-            onChange={(event) => {
-              setSelection(event.target.value);
-              setAvailable(undefined);
-              setNotice("");
-            }}
-          >
-            {owned.map((row) => (
-              <option key={id(row)} value={id(row)}>
-                {row.pool.slice(0, 10)}… · Epoch {row.epoch}
-              </option>
-            ))}
-          </select>
-          <p>Paid {money(entry.paid)} test USDC</p>
-          <p>
-            Claimable{" "}
-            {current === undefined
-              ? "—"
-              : `${money(current.toString())} test USDC`}
-          </p>
-          <div className="rebate-actions">
+          <div className="market-field">
+            <label htmlFor="rebate-read">Paid read</label>
+            <select
+              id="rebate-read"
+              className="rebate-select"
+              value={id(entry)}
+              disabled={busy}
+              onChange={(event) => {
+                setSelection(event.target.value);
+                setAvailable(undefined);
+                setClaimedTx(undefined);
+                setNotice("");
+              }}
+            >
+              {owned.map((row) => (
+                <option key={id(row)} value={id(row)}>
+                  {row.pool.slice(0, 10)}… · Epoch {row.epoch}
+                </option>
+              ))}
+            </select>
+          </div>
+          <dl className="market-facts">
+            <div>
+              <dt>Paid</dt>
+              <dd>{money(entry.paid)} test USDC</dd>
+            </div>
+            <div>
+              <dt>Claimable</dt>
+              <dd>
+                {current === undefined
+                  ? "Check onchain"
+                  : `${money(current.toString())} test USDC`}
+              </dd>
+            </div>
+            {activeClaimTx && (
+              <div>
+                <dt>Claim receipt</dt>
+                <dd>
+                  {network.chainId === 31337 ? (
+                    <code>{activeClaimTx}</code>
+                  ) : (
+                    <a
+                      href={`https://sepolia.basescan.org/tx/${activeClaimTx}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {short(activeClaimTx)} ↗
+                    </a>
+                  )}
+                </dd>
+              </div>
+            )}
+          </dl>
+          <div className="wallet-actions">
             <button
-              className="proof-link"
+              className="btn"
               type="button"
               disabled={busy}
               onClick={() => void inspect(false)}
@@ -275,18 +346,22 @@ export function Rebates({
               !entry.transaction &&
               !entry.awaitingHash && (
                 <button
-                  className="proof-link"
+                  className="btn btn-primary"
                   type="button"
                   disabled={busy}
                   onClick={() => void claim()}
                 >
-                  Claim rebate
+                  {busy ? "Sending…" : "Claim rebate"}
                 </button>
               )}
           </div>
         </>
       )}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <p className="purchase-status" role="status">
+          {notice}
+        </p>
+      )}
     </div>
   );
 }

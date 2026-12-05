@@ -26,6 +26,7 @@ const USDC = "0x036cbd53842c5426634e7929541ec2318f3dcf7e";
 const localChain = "eip155:31337";
 const pollInterval = 4000;
 const maxRetryDelay = 30000;
+const short = (value: string) => `${value.slice(0, 6)}…${value.slice(-4)}`;
 const baseNetwork: Network = {
   network: CHAIN,
   asset: USDC,
@@ -131,6 +132,15 @@ export function ReadPurchase({
   const toasted = useRef("");
   const [busy, setBusy] = useState(false);
   const [reconnectWallet, setReconnectWallet] = useState(false);
+  const [nowSeconds, setNowSeconds] = useState(0);
+
+  useEffect(() => {
+    if (!offer || purchase) return;
+    const tick = () => setNowSeconds(Math.floor(Date.now() / 1000));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [offer, purchase]);
 
   const storageKey =
     network.chainId === 31337 ? `${STORAGE}.${network.asset}` : STORAGE;
@@ -634,23 +644,75 @@ export function ReadPurchase({
     setStatus("");
   }
 
+  async function copyText(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast({ tone: "success", title: `${label} copied`, body: value });
+    } catch {
+      toast({
+        tone: "error",
+        title: "Could not copy",
+        body: "Select the value and copy it by hand.",
+      });
+    }
+  }
+
+  const activeOffer =
+    offer &&
+    offer.terms.extra.splitfill.poolId === pool.pool_id &&
+    !purchase
+      ? offer
+      : undefined;
+  const quoteRemaining =
+    activeOffer && nowSeconds > 0
+      ? activeOffer.terms.extra.splitfill.quoteExpiresAt - nowSeconds
+      : undefined;
+  const quoteExpired = quoteRemaining !== undefined && quoteRemaining <= 0;
+  const neededAmount = activeOffer ? BigInt(activeOffer.terms.amount) : 0n;
+  const guardReason = !activeOffer
+    ? ""
+    : !walletState.state.installed
+      ? "Open this page in a browser with an Ethereum wallet to authorize."
+      : !walletState.state.account
+        ? "Connect your wallet above before signing."
+        : walletState.state.chain !== chainId(network)
+          ? `Switch your wallet to ${network.label} above.`
+          : walletState.state.balance === undefined
+            ? "Checking your test USDC balance…"
+            : walletState.state.balance < neededAmount
+              ? `Insufficient test USDC: wallet holds ${money(walletState.state.balance.toString())}, quote needs ${money(activeOffer.terms.amount)}.`
+              : quoteExpired
+                ? "This quote expired. Request a fresh price before signing."
+                : "";
+  const isErrorStatus = Boolean(
+    status && /could not|expired|rejected|failed|unavailable|no payment|insufficient/i.test(status),
+  );
+
   return (
-    <div className="purchase" aria-labelledby="purchase-title">
-      <h3 id="purchase-title">Buy a read</h3>
-      <p>
-        Use a funded wallet on {network.label}. This browser saves your pending
-        purchase and resumes checking when you return.
-      </p>
-      <X402Steps offer={!!offer} purchase={!!purchase} result={!!result} busy={busy} network={network.label} />
-      {network.rpc && (
+    <div className="purchase-section" aria-labelledby="purchase-title">
+      <div className="purchase-section-head">
+        <h3 id="purchase-title">Buy a read</h3>
         <p>
+          Use a funded wallet on {network.label}. Your browser saves the signed
+          authorization so you can refresh or come back without paying twice.
+        </p>
+      </div>
+      <X402Steps
+        offer={!!offer}
+        purchase={!!purchase}
+        result={!!result}
+        busy={busy}
+        network={network.label}
+      />
+      {network.rpc && (
+        <p className="field-hint">
           Local RPC <code>{network.rpc}</code> · Chain ID {network.chainId}
         </p>
       )}
       <WalletOnboarding
         network={network}
         wallet={walletState}
-        needed={offer?.terms.amount}
+        needed={activeOffer?.terms.amount}
         onReconnect={
           reconnectWallet
             ? () => {
@@ -665,92 +727,218 @@ export function ReadPurchase({
       />
       {networkReady && !purchase && (
         <form
+          className="purchase-form"
           onSubmit={(event) => {
             event.preventDefault();
             void quote();
           }}
         >
-          <label htmlFor="paid-ens-name">ENS name (optional)</label>
-          <input
-            id="paid-ens-name"
-            type="text"
-            placeholder="reader.splitfill.eth"
-            value={ensName}
-            maxLength={253}
-            disabled={busy}
-            onChange={(event) => setEnsName(event.target.value)}
-          />
-          <label htmlFor="paid-question">Question about this document</label>
-          <textarea
-            id="paid-question"
-            value={question}
-            maxLength={2000}
-            required
-            disabled={busy}
-            onChange={(event) => {
-              setQuestion(event.target.value);
-              setOffer(undefined);
-            }}
-          />
-          <button className="proof-link" disabled={busy} type="submit">
-            Review price
-          </button>
+          <div className="market-field">
+            <label htmlFor="paid-ens-name">ENS name (optional)</label>
+            <input
+              id="paid-ens-name"
+              type="text"
+              placeholder="reader-1.splitfill.eth"
+              value={ensName}
+              maxLength={253}
+              disabled={busy}
+              onChange={(event) => setEnsName(event.target.value)}
+            />
+            <p className="field-hint">
+              Signs an ENSIP-28 consent proof so your verified name appears on
+              the receipt.
+            </p>
+          </div>
+          <div className="market-field">
+            <label htmlFor="paid-question">Question about this document</label>
+            <textarea
+              id="paid-question"
+              placeholder="What changed in the latest period?"
+              value={question}
+              maxLength={2000}
+              required
+              disabled={busy}
+              onChange={(event) => {
+                setQuestion(event.target.value);
+                setOffer(undefined);
+              }}
+            />
+          </div>
+          <div className="purchase-form-actions">
+            <button
+              className={`btn${activeOffer ? "" : " btn-primary"}`}
+              disabled={busy || !question.trim()}
+              type="submit"
+            >
+              {busy && !activeOffer
+                ? "Requesting price…"
+                : activeOffer
+                  ? "Refresh price"
+                  : "Review price"}
+            </button>
+          </div>
         </form>
       )}
-      {offer &&
-        offer.terms.extra.splitfill.poolId === pool.pool_id &&
-        !purchase && (
-          <div className="purchase-review">
-            <strong>{money(offer.terms.amount)} test USDC</strong>
-            <span>
-              Recipient <code>{offer.terms.payTo}</code>
-            </span>
+      {activeOffer && (
+        <div className="purchase-review" aria-live="polite">
+          <div className="purchase-review-head">
+            <div>
+              <span className="field-hint">Quoted x402 payment</span>
+              <div>
+                <strong>{money(activeOffer.terms.amount)} test USDC</strong>
+              </div>
+            </div>
+            {quoteRemaining !== undefined && (
+              <span
+                className={`badge${quoteExpired ? " warn" : quoteRemaining <= 15 ? " warn" : " ok"}`}
+              >
+                {quoteExpired
+                  ? "Quote expired"
+                  : `Expires in ${quoteRemaining}s`}
+              </span>
+            )}
+          </div>
+          <dl className="market-facts">
+            <div>
+              <dt>Recipient (payTo)</dt>
+              <dd>
+                <code title={activeOffer.terms.payTo}>
+                  {short(activeOffer.terms.payTo)}
+                </code>{" "}
+                {verifiedPayTo && (
+                  <span className="badge ok">matches ENS</span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Pool &amp; epoch</dt>
+              <dd>
+                <code>{short(pool.pool_id)}</code> · Epoch {pool.epoch}
+              </dd>
+            </div>
+          </dl>
+          <div className="purchase-form-actions">
             <button
-              className="proof-link"
-              disabled={
-                busy ||
-                walletState.state.chain !== chainId(network) ||
-                walletState.state.balance === undefined ||
-                walletState.state.balance < BigInt(offer.terms.amount)
-              }
+              className="btn btn-primary"
+              disabled={busy || Boolean(guardReason)}
               type="button"
               onClick={() => void authorize()}
             >
-              Authorize payment
+              {busy ? "Signing…" : "Authorize payment"}
             </button>
+            {quoteExpired && (
+              <button
+                className="btn"
+                disabled={busy}
+                type="button"
+                onClick={() => void quote()}
+              >
+                Request fresh price
+              </button>
+            )}
           </div>
-        )}
-      {status && <p role="status">{status}</p>}
+          {guardReason && <p className="purchase-guard">{guardReason}</p>}
+        </div>
+      )}
+      {purchase && !result && (
+        <div className="purchase-pending" aria-live="polite">
+          <div className="purchase-review-head">
+            <div className="wallet-meta">
+              <span className="live-dot" aria-hidden="true" />
+              <h4>Settlement confirming</h4>
+            </div>
+            <span className="badge">{network.label}</span>
+          </div>
+          <dl className="market-facts">
+            <div>
+              <dt>Question</dt>
+              <dd>{purchase.body.messages[0]?.content}</dd>
+            </div>
+            <div>
+              <dt>Authorized amount</dt>
+              <dd>{money(purchase.amount)} test USDC</dd>
+            </div>
+            {purchase.name && (
+              <div>
+                <dt>Claimed ENS name</dt>
+                <dd>{purchase.name}</dd>
+              </div>
+            )}
+          </dl>
+          <p className="wallet-note">
+            Your signed EIP-3009 authorization is saved in this browser. It is
+            safe to close or reload this tab while waiting for confirmation.
+          </p>
+        </div>
+      )}
+      {status && (
+        <p
+          className={`purchase-status${isErrorStatus ? " warn" : ""}`}
+          role="status"
+        >
+          {status}
+        </p>
+      )}
       {result && (
         <div className="purchase-result">
-          <h4>Answer</h4>
-          <p>{result.answer || "The provider returned an empty answer."}</p>
-          <p>Paid {money(result.amount)} test USDC</p>
+          <div className="purchase-result-head">
+            <h4>Answer</h4>
+            <span className="badge ok">
+              Paid {money(result.amount)} test USDC
+            </span>
+          </div>
+          <p className="purchase-result-answer">
+            {result.answer || "The provider returned an empty answer."}
+          </p>
           {result.verifiedName && (
-            <p>
-              Verified ENS identity{" "}
+            <p className="wallet-meta">
+              <span className="field-hint">Verified ENS identity</span>
               <span className="ens-badge">{result.verifiedName}</span>
             </p>
           )}
           {(purchase?.network ?? CHAIN) === localChain ? (
-            <>
-              <p>
-                Payment transaction <code>{result.transaction}</code>
-              </p>
+            <dl className="market-facts">
+              <div>
+                <dt>Payment transaction</dt>
+                <dd>
+                  <code title={result.transaction}>
+                    {short(result.transaction)}
+                  </code>{" "}
+                  <button
+                    className="mini"
+                    type="button"
+                    onClick={() =>
+                      void copyText("Payment transaction", result.transaction)
+                    }
+                  >
+                    Copy
+                  </button>
+                </dd>
+              </div>
               {result.vault && (
-                <p>
-                  Vault record <code>{result.vault}</code>
-                </p>
+                <div>
+                  <dt>Vault record</dt>
+                  <dd>
+                    <code title={result.vault}>{short(result.vault)}</code>{" "}
+                    <button
+                      className="mini"
+                      type="button"
+                      onClick={() => void copyText("Vault record", result.vault!)}
+                    >
+                      Copy
+                    </button>
+                  </dd>
+                </div>
               )}
-            </>
+            </dl>
           ) : (
-            <>
+            <div className="purchase-links">
               <a
                 href={`https://sepolia.basescan.org/tx/${result.transaction}`}
                 target="_blank"
                 rel="noreferrer"
               >
-                Payment receipt
+                Payment receipt ↗
               </a>
               {result.vault && (
                 <a
@@ -758,14 +946,16 @@ export function ReadPurchase({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Vault record
+                  Vault record ↗
                 </a>
               )}
-            </>
+            </div>
           )}
-          <button className="proof-link" type="button" onClick={clearCompleted}>
-            Close result
-          </button>
+          <div className="purchase-form-actions">
+            <button className="btn" type="button" onClick={clearCompleted}>
+              Ask another question
+            </button>
+          </div>
         </div>
       )}
       <Rebates

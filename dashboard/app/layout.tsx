@@ -7,6 +7,7 @@ import "./style.css";
 import "./shell.css";
 import "./landing.css";
 import "./components.css";
+import "./market.css";
 import "./agents.css";
 import "./pool.css";
 import "./docs.css";

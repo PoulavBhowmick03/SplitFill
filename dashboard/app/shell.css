@@ -306,6 +306,7 @@ a {
     order: 3;
     width: 100%;
     overflow-x: auto;
+    padding-block: 4px;
     padding-bottom: 8px;
   }
   .page {
@@ -370,5 +371,27 @@ th {
 /* Small badge text on a tinted row needs the stronger accent to stay above 4.5:1. */
 .cohort.urgent {
   color: var(--accent-strong);
+}
+
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.skeleton-line {
+  height: 16px;
+  width: 60%;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--surface-2), var(--border), var(--surface-2));
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
 }
 

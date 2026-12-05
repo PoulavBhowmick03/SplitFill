@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useToast } from "./toast";
 
 export const address = /^0x[0-9a-fA-F]{40}$/;
 export const hash = /^0x[0-9a-fA-F]{64}$/;
+const short = (value: string) => `${value.slice(0, 6)}…${value.slice(-4)}`;
 
 export type Network = {
   network: string;
@@ -185,57 +187,96 @@ export function WalletOnboarding({
   needed?: string;
   onReconnect?: () => void;
 }) {
+  const toast = useToast();
   const { state, notice, working, connect, refresh } = wallet;
   const correct = state.chain === chainId(network);
   const insufficient =
     state.balance !== undefined &&
     (state.balance === 0n || (needed && state.balance < BigInt(needed)));
+
+  async function copyAddress(account: string) {
+    try {
+      await navigator.clipboard.writeText(account);
+      toast({ tone: "success", title: "Wallet address copied", body: account });
+    } catch {
+      toast({
+        tone: "error",
+        title: "Could not copy",
+        body: "Select the wallet address and copy it by hand.",
+      });
+    }
+  }
+
   return (
-    <div className="wallet-panel" aria-label="Buyer wallet">
-      {!state.installed ? (
-        <p>Open this page in a browser with an Ethereum wallet.</p>
-      ) : !state.account ? (
-        <button
-          className="proof-link"
-          type="button"
-          disabled={working}
-          onClick={() => void connect()}
-        >
-          Connect wallet
-        </button>
-      ) : (
-        <p>
-          Wallet <code>{state.account}</code>
-        </p>
-      )}
-      {state.account && !correct && (
-        <button
-          className="proof-link"
-          type="button"
-          disabled={working}
-          onClick={() => void connect("switch")}
-        >
-          Switch to {network.label}
-        </button>
-      )}
-      {state.account && correct && (
-        <>
-          <p>
-            {network.label} ·{" "}
+    <div className="wallet-box" aria-label="Buyer wallet">
+      <div className="wallet-top">
+        <div className="wallet-meta">
+          <span className={`badge${correct ? " ok" : ""}`}>{network.label}</span>
+          {!state.installed ? (
+            <span>No browser wallet detected</span>
+          ) : !state.account ? (
+            <span className="muted">Wallet not connected</span>
+          ) : (
+            <>
+              <code title={state.account}>{short(state.account)}</code>
+              <button
+                className="mini"
+                type="button"
+                onClick={() => void copyAddress(state.account!)}
+              >
+                Copy
+              </button>
+            </>
+          )}
+        </div>
+        {state.account && correct && (
+          <span className="wallet-balance">
             {state.balance === undefined
               ? "Balance unavailable"
               : `${money(state.balance.toString())} test USDC`}
-          </p>
-          <button
-            className="proof-link"
-            type="button"
-            onClick={() => void refresh()}
-          >
-            Refresh balance
-          </button>
-          {onReconnect && (
+          </span>
+        )}
+      </div>
+
+      {!state.installed ? (
+        <p className="wallet-note">
+          Open this page in a browser with an Ethereum wallet to sign payments.
+        </p>
+      ) : (
+        <div className="wallet-actions">
+          {!state.account && (
             <button
-              className="proof-link"
+              className="btn btn-primary"
+              type="button"
+              disabled={working}
+              onClick={() => void connect()}
+            >
+              {working ? "Connecting…" : "Connect wallet"}
+            </button>
+          )}
+          {state.account && !correct && (
+            <button
+              className="btn btn-primary"
+              type="button"
+              disabled={working}
+              onClick={() => void connect("switch")}
+            >
+              {working ? "Switching…" : `Switch to ${network.label}`}
+            </button>
+          )}
+          {state.account && correct && (
+            <button
+              className="btn"
+              type="button"
+              disabled={working}
+              onClick={() => void refresh()}
+            >
+              Refresh balance
+            </button>
+          )}
+          {state.account && onReconnect && (
+            <button
+              className="btn"
               type="button"
               disabled={working}
               onClick={async () => {
@@ -245,25 +286,34 @@ export function WalletOnboarding({
               Reconnect wallet
             </button>
           )}
-        </>
+        </div>
       )}
+
       {correct &&
         insufficient &&
         (network.chainId === 31337 ? (
-          <p>Use a funded disposable wallet from the local launcher.</p>
+          <p className="wallet-note">
+            <span className="badge warn">Low balance</span> Use a funded
+            disposable wallet from the local launcher.
+          </p>
         ) : (
-          <p>
+          <p className="wallet-note">
+            <span className="badge warn">Low balance</span>{" "}
             <a
               href="https://faucet.circle.com/"
               target="_blank"
               rel="noreferrer"
             >
-              Get Base Sepolia test USDC
+              Get Base Sepolia test USDC ↗
             </a>
             , then refresh your balance.
           </p>
         ))}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <p className="purchase-status warn" role="status">
+          {notice}
+        </p>
+      )}
     </div>
   );
 }

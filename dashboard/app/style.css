@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light;
+  color-scheme: dark;
   --ink: var(--ink);
   --muted: var(--muted);
   --border: var(--border);
@@ -293,18 +293,29 @@ dd {
   font-variant-numeric: tabular-nums;
 }
 .replay button {
-  background: var(--surface);
+  height: 36px;
+  background: transparent;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 5px 11px;
-  color: var(--accent);
-  font-weight: 650;
-  font-size: 13px;
+  border-radius: 9px;
+  padding: 0 14px;
+  color: var(--ink);
+  font-weight: 550;
+  font-size: 13.5px;
   white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s;
+}
+.replay button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
 }
 .replay .plain {
   border-color: transparent;
   background: none;
+  color: var(--muted);
+}
+.replay .plain:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-2);
 }
 .latency,
 .receipts {
@@ -425,8 +436,8 @@ dd {
   background:
     linear-gradient(to right, var(--surface) 30%, transparent) left / 24px 100% no-repeat local,
     linear-gradient(to left, var(--surface) 30%, transparent) right / 24px 100% no-repeat local,
-    linear-gradient(to right, rgb(27 54 93 / 0.18), transparent) left / 10px 100% no-repeat scroll,
-    linear-gradient(to left, rgb(27 54 93 / 0.18), transparent) right / 10px 100% no-repeat scroll;
+    linear-gradient(to right, color-mix(in srgb, var(--ink) 12%, transparent), transparent) left / 10px 100% no-repeat scroll,
+    linear-gradient(to left, color-mix(in srgb, var(--ink) 12%, transparent), transparent) right / 10px 100% no-repeat scroll;
 }
 table {
   border-collapse: collapse;
@@ -451,7 +462,7 @@ th:last-child {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-code {
+.receipts td code {
   display: block;
   color: var(--muted);
   font-size: 12px;
