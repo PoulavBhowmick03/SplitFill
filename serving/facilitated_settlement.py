@@ -17,7 +17,11 @@ from eth_account import Account
 from eth_account.messages import encode_typed_data
 from eth_account.signers.local import LocalAccount
 from eth_utils import keccak, to_checksum_address
-from splitfill.canonical import TEMPLATE_VERSION
+from splitfill.publish import (
+    MAX_ATTESTATION_SECONDS,
+    pool_id_from_hash as publish_pool_id,
+    publish_typed_data,
+)
 
 from .local_facilitator import decimal, hex_bytes
 
@@ -32,19 +36,6 @@ RECORDED = (
 TOPIC_RANGE = 200
 REGISTER = "register(bytes32,bytes32,string,string)"
 START_EPOCH = "startEpoch(bytes32)"
-# What a publisher signs before the operator spends gas on its document. Nothing
-# checks that the statement is true: it records who said so.
-PUBLISH_STATEMENT = "I confirm this document is public and I may publish it"
-PUBLISH_DOMAIN = "SplitFill Publisher"
-PUBLISH_TYPES = {
-    "Publish": [
-        {"name": "statement", "type": "string"},
-        {"name": "contentHash", "type": "bytes32"},
-        {"name": "publisher", "type": "address"},
-        {"name": "expiresAt", "type": "uint256"},
-    ]
-}
-MAX_ATTESTATION_SECONDS = 366 * 24 * 3600
 
 
 class Unavailable(RuntimeError):
@@ -151,39 +142,6 @@ class Payment:
             pool,
             epoch,
         )
-
-
-def publish_typed_data(
-    chain_id: int, content_hash: str, publisher: str, expires_at: int
-) -> dict:
-    """The EIP-712 attestation a publisher signs. The gateway quotes the same fields."""
-    return {
-        "types": {
-            "EIP712Domain": [
-                {"name": "name", "type": "string"},
-                {"name": "version", "type": "string"},
-                {"name": "chainId", "type": "uint256"},
-            ],
-            **PUBLISH_TYPES,
-        },
-        "primaryType": "Publish",
-        "domain": {"name": PUBLISH_DOMAIN, "version": "1", "chainId": chain_id},
-        "message": {
-            "statement": PUBLISH_STATEMENT,
-            "contentHash": bytes.fromhex(content_hash[2:]),
-            "publisher": to_checksum_address(publisher),
-            "expiresAt": expires_at,
-        },
-    }
-
-
-def publish_pool_id(model: str, content_hash: str) -> str:
-    """The pool ID for a document, from its content hash. Same framing as the SDK."""
-    framed = b"".join(
-        len(part).to_bytes(8, "big") + part
-        for part in (model.encode(), TEMPLATE_VERSION.encode())
-    )
-    return "0x" + keccak(framed + bytes.fromhex(content_hash[2:])).hex()
 
 
 @dataclass(frozen=True)

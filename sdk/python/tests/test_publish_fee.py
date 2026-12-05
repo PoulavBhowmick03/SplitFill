@@ -11,11 +11,10 @@ from splitfill import pool_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from serving.facilitated_settlement import (  # noqa: E402
+from serving.facilitated_settlement import Publication, Settings  # noqa: E402
+from splitfill.publish import (  # noqa: E402
     PUBLISH_STATEMENT,
-    Publication,
-    Settings,
-    publish_pool_id,
+    pool_id_from_hash as publish_pool_id,
     publish_typed_data,
 )
 

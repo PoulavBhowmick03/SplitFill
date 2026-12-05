@@ -331,12 +331,18 @@ def main() -> None:
         assert first["splitfill"]["reader_index"] == 1
         assert first["splitfill"]["prefix_paid"] == str(COST)
 
-        # 6. A second agent finds the pool, pays no fee, and reads as reader 2.
+        # 6. A second agent tries to publish the same text: no fee, reader 2 at C/2.
         found = wire.post("/v1/pools", json={**body, "source": None})
         assert found.status_code == 200 and found.json()["next_reader"] == 2
         assert found.json()["prefix_price"] == str(COST // 2)
-        second, _ = read(2, "When was it delivered?")
-        assert second["splitfill"]["prefix_paid"] == str(COST // 2)
+        budget = policy.model_copy(update={"max_amount": FEE + COST})
+        before = balance(Account.from_key(key(2)).address)
+        second = sdk.read_or_create(
+            DOCUMENT, model, "When was it delivered?", budget, key(2), max_tokens=8
+        )
+        assert not second["published"] and second["publish_fee"] == 0
+        assert second["read_paid"] == COST // 2
+        assert before - balance(Account.from_key(key(2)).address) == COST // 2
         claimable = chain.call(
             chain.vault,
             "claimable(bytes32,uint256,address)(uint128)",
@@ -346,24 +352,19 @@ def main() -> None:
         )
         assert int(claimable.split()[0]) == COST // 2
 
-        # 7. The second agent publishes another document and gets it in one response.
-        other = {"document": SECOND, "model": model}
-        quoted = wire.post("/v1/pools", json=other)
-        challenge = json.loads(base64.b64decode(quoted.headers["PAYMENT-REQUIRED"]))
-        direct = wire.post(
-            "/v1/pools",
-            json=other,
-            headers={
-                "PAYMENT-SIGNATURE": sign_fee(challenge, key(2)),
-                "X-SplitFill-Attestation": sign_attestation(
-                    quoted.json()["attestation"], key(2)
-                ),
-            },
+        # 7. The second agent asks about a new document with the SDK in one call:
+        # lookup, publish fee, then the first read at the full price.
+        assert sdk.find_pool(SECOND, model=model) is None
+        before = balance(Account.from_key(key(2)).address)
+        created = sdk.read_or_create(
+            SECOND, model, "What does it define?", budget, key(2), max_tokens=8
         )
-        assert direct.status_code == 201, direct.text
-        result = direct.json()
-        receipt = json.loads(base64.b64decode(direct.headers["PAYMENT-RESPONSE"]))
-        assert receipt["amount"] == str(FEE) and result["pool"]["epoch"] == 1
+        assert created["published"] and created["publish_fee"] == FEE
+        assert created["read_paid"] == COST and created["spent"] == FEE + COST
+        assert created["splitfill"]["reader_index"] == 1
+        assert before - balance(Account.from_key(key(2)).address) == FEE + COST
+        assert sdk.find_pool(SECOND, model=model).pool_id == created["pool_id"]
+        result = {"transactions": created["publish_transactions"]}
         gas = {
             step: int(
                 json.loads(
