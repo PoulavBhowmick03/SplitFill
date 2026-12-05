@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { concat, keccak256, stringToBytes, toHex, type Hex } from "viem";
+import { FOUNDER_ANSWER } from "./read-purchase";
 import { useToast } from "./toast";
 import {
   address,
@@ -20,6 +21,8 @@ import {
 } from "./wallet";
 
 const PATH = "/v1/pools";
+const CHAT = "/v1/chat/completions";
+const MAX_TOKENS = 128;
 const MAX_BYTES = 16384;
 const TEMPLATE = "splitfill-text-v1";
 const STATEMENT = "I confirm this document is public and I may publish it";
@@ -56,6 +59,11 @@ type Terms = {
       model: string;
       noncePrefix: string;
       quoteExpiresAt: number;
+      // One payment for the fee and the first read (kind "publish_read").
+      index?: string;
+      cost?: string;
+      fee?: string;
+      vault?: string;
     };
   };
 };
@@ -63,6 +71,9 @@ type Challenge = { x402Version: number; resource: { url: string }; accepts: Term
 type Offer = {
   challenge: Challenge;
   terms: Terms;
+  // "single": one payment of C + fee publishes and reads. "fee": the fee alone (stage 1).
+  mode: "single" | "fee";
+  fee: string;
   firstRead: string;
   limits?: { published_pools: number; max_published_pools: number };
 };
@@ -96,6 +107,43 @@ function poolIdFor(model: string, contentHash: Hex) {
   return keccak256(concat([frame(model), frame(TEMPLATE), contentHash]));
 }
 
+const digits = /^[1-9][0-9]{0,76}$/;
+
+/** The publish terms this page accepts, for either kind. */
+function checkTerms(
+  challenge: Challenge,
+  resource: string,
+  kind: "publish" | "publish_read",
+  network: Network,
+  model: string,
+  contentHash: Hex,
+) {
+  const terms = challenge.accepts.find(
+    (item) =>
+      item.scheme === "exact" &&
+      item.network === network.network &&
+      item.extra?.splitfill?.kind === kind,
+  );
+  const scope = terms?.extra?.splitfill;
+  const ok =
+    challenge.x402Version === 2 &&
+    challenge.resource?.url === location.origin + resource &&
+    !!terms &&
+    !!scope &&
+    scope.contentHash === contentHash &&
+    scope.poolId === poolIdFor(model, contentHash) &&
+    scope.model === model &&
+    /^0x[0-9a-f]{32}$/.test(scope.noncePrefix) &&
+    terms.asset.toLowerCase() === network.asset &&
+    address.test(terms.payTo) &&
+    (!network.recipient || terms.payTo.toLowerCase() === network.recipient) &&
+    digits.test(terms.amount) &&
+    terms.extra.name === network.name &&
+    terms.extra.version === "2" &&
+    terms.extra.assetTransferMethod === "eip3009";
+  return ok ? terms : undefined;
+}
+
 function problem(status: number, data: { error?: string; detail?: string } | null) {
   const said = data?.detail || data?.error;
   if (status === 403)
@@ -116,6 +164,7 @@ export function PublishView() {
   const [model, setModel] = useState("");
   const [text, setText] = useState("");
   const [source, setSource] = useState("");
+  const [question, setQuestion] = useState("What is this document about?");
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
@@ -169,6 +218,31 @@ export function PublishView() {
   const busy = stage.kind === "checking" || stage.kind === "signing" || stage.kind === "pending";
   const body = () =>
     JSON.stringify({ document, model, ...(source.trim() ? { source: source.trim() } : {}) });
+  // One payment: a chat request that names the document instead of a pool.
+  const ask = (attestation?: object) =>
+    JSON.stringify({
+      model,
+      messages: [{ role: "user", content: question.trim() }],
+      max_tokens: MAX_TOKENS,
+      splitfill: {
+        publish: {
+          document,
+          model,
+          ...(source.trim() ? { source: source.trim() } : {}),
+          ...(attestation ? { attestation } : {}),
+        },
+      },
+    });
+
+  /** A normal read quote: the pool exists, so there is no fee. */
+  function existing(data: { pool_id?: string; n_next?: number; prefix_price?: string } | null) {
+    if (!contentHash || data?.pool_id !== poolIdFor(model, contentHash) || !data.n_next)
+      throw new Error("The gateway named a different pool for this text.");
+    setStage({
+      kind: "exists",
+      pool: { pool_id: data.pool_id, next_reader: data.n_next, prefix_price: String(data.prefix_price) },
+    });
+  }
 
   function edit(update: () => void) {
     if (busy) return;
@@ -178,10 +252,54 @@ export function PublishView() {
   }
 
   async function check() {
-    if (!document || tooLarge || !model || !contentHash) return;
+    if (!document || tooLarge || !model || !contentHash || !question.trim()) return;
     setError("");
     setStage({ kind: "checking" });
     try {
+      // Ask for one payment that publishes and reads. A gateway without it answers 404.
+      const single = await fetch(CHAT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: ask(),
+      });
+      if (single.status !== 404) {
+        const data = await single.json().catch(() => null);
+        const header = single.headers.get("PAYMENT-REQUIRED");
+        if (single.status !== 402 || !header) {
+          setStage({ kind: "refused", message: problem(single.status, data) });
+          return;
+        }
+        const challenge: Challenge = JSON.parse(atob(header));
+        if (data?.kind !== "publish_read") {
+          existing(data);
+          return;
+        }
+        const terms = checkTerms(challenge, CHAT, "publish_read", network, model, contentHash);
+        const scope = terms?.extra.splitfill;
+        if (
+          !terms ||
+          !scope ||
+          scope.index !== "1" ||
+          !digits.test(scope.cost ?? "") ||
+          !digits.test(scope.fee ?? "") ||
+          BigInt(scope.cost!) + BigInt(scope.fee!) !== BigInt(terms.amount) ||
+          data.max_amount !== terms.amount ||
+          data.publish_fee !== scope.fee
+        )
+          throw new Error("The gateway returned an unsupported publish quote.");
+        setStage({
+          kind: "quoted",
+          offer: {
+            challenge,
+            terms,
+            mode: "single",
+            fee: scope.fee!,
+            firstRead: scope.cost!,
+            limits: data.limits,
+          },
+        });
+        return;
+      }
       const response = await fetch(PATH, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -200,33 +318,19 @@ export function PublishView() {
         return;
       }
       const challenge: Challenge = JSON.parse(atob(header));
-      const terms = challenge.accepts.find(
-        (item) => item.scheme === "exact" && item.network === network.network,
-      );
-      const scope = terms?.extra?.splitfill;
-      if (
-        challenge.x402Version !== 2 ||
-        challenge.resource?.url !== location.origin + PATH ||
-        !terms ||
-        !scope ||
-        scope.kind !== "publish" ||
-        scope.contentHash !== contentHash ||
-        scope.poolId !== poolIdFor(model, contentHash) ||
-        scope.model !== model ||
-        !/^0x[0-9a-f]{32}$/.test(scope.noncePrefix) ||
-        terms.asset.toLowerCase() !== network.asset ||
-        !address.test(terms.payTo) ||
-        (network.recipient && terms.payTo.toLowerCase() !== network.recipient) ||
-        !/^[1-9][0-9]{0,76}$/.test(terms.amount) ||
-        terms.extra.name !== network.name ||
-        terms.extra.version !== "2" ||
-        terms.extra.assetTransferMethod !== "eip3009" ||
-        data?.publish_fee !== terms.amount
-      )
+      const terms = checkTerms(challenge, PATH, "publish", network, model, contentHash);
+      if (!terms || data?.publish_fee !== terms.amount)
         throw new Error("The gateway returned an unsupported publish quote.");
       setStage({
         kind: "quoted",
-        offer: { challenge, terms, firstRead: String(data.first_read_price), limits: data.limits },
+        offer: {
+          challenge,
+          terms,
+          mode: "fee",
+          fee: terms.amount,
+          firstRead: String(data.first_read_price),
+          limits: data.limits,
+        },
       });
     } catch (failure) {
       setStage({ kind: "idle" });
@@ -246,7 +350,11 @@ export function PublishView() {
       const account = await walletAccount(provider, network);
       const { terms } = offer;
       if ((await tokenBalance(provider, network, account)) < BigInt(terms.amount))
-        throw new Error("This wallet has too little test USDC for the fee.");
+        throw new Error(
+          offer.mode === "single"
+            ? "This wallet has too little test USDC for the fee and the first read."
+            : "This wallet has too little test USDC for the fee.",
+        );
       const start = Math.floor(Date.now() / 1000);
       if (terms.extra.splitfill.quoteExpiresAt <= start + 5)
         throw new Error("The quote expired. Check the document again for a new one.");
@@ -328,36 +436,82 @@ export function PublishView() {
       if (typeof fee !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(fee))
         throw new Error("The wallet did not return a supported signature.");
 
-      const headers = {
-        "Content-Type": "application/json",
-        "PAYMENT-SIGNATURE": btoa(
-          JSON.stringify({
-            x402Version: 2,
-            resource: offer.challenge.resource,
-            accepted: terms,
-            payload: { authorization, signature: fee },
-          }),
-        ),
-        "X-SplitFill-Attestation": btoa(
-          JSON.stringify({ publisher: account, contentHash, expiresAt, signature: attested }),
-        ),
-      };
+      const payment = btoa(
+        JSON.stringify({
+          x402Version: 2,
+          resource: offer.challenge.resource,
+          accepted: terms,
+          payload: { authorization, signature: fee },
+        }),
+      );
+      const attestation = { publisher: account, contentHash, expiresAt, signature: attested };
+      const single = offer.mode === "single";
+      const headers: Record<string, string> = single
+        ? { "Content-Type": "application/json", "PAYMENT-SIGNATURE": payment }
+        : {
+            "Content-Type": "application/json",
+            "PAYMENT-SIGNATURE": payment,
+            "X-SplitFill-Attestation": btoa(JSON.stringify(attestation)),
+          };
+      const id = terms.extra.splitfill.poolId;
       // Resending the same signed request resumes it. It never charges twice.
       for (let tries = 0; tries < POLL_LIMIT; tries++) {
         setStage({ kind: "pending", offer, tries });
         let response: Response | undefined;
         try {
-          response = await fetch(PATH, { method: "POST", headers, body: body() });
+          response = single
+            ? await fetch(CHAT, { method: "POST", headers, body: ask(attestation) })
+            : await fetch(PATH, { method: "POST", headers, body: body() });
         } catch {
           response = undefined;
         }
-        if (response && (response.status === 201 || response.status === 200)) {
-          const id = terms.extra.splitfill.poolId;
+        if (single && response?.status === 402) {
+          // Someone published this text after the quote. Nothing was charged.
+          existing(await response.json().catch(() => null));
+          return;
+        }
+        if (single && response?.status === 200) {
+          const output = await response.json();
+          const paid = JSON.parse(atob(response.headers.get("PAYMENT-RESPONSE") ?? ""));
+          if (
+            paid?.success !== true ||
+            paid.amount !== terms.amount ||
+            paid.payer?.toLowerCase() !== account.toLowerCase() ||
+            output?.splitfill?.pool_id !== id
+          )
+            throw new Error(
+              "The receipt could not be verified. Do not sign again: check the market.",
+            );
+          // /market shows the answer once and records the rebate for this wallet.
+          sessionStorage.setItem(
+            FOUNDER_ANSWER,
+            JSON.stringify({
+              pool: id,
+              epoch: output.splitfill.epoch,
+              answer: output.choices?.[0]?.message?.content ?? "",
+              transaction: paid.transaction,
+              vaultTransaction: paid.vaultTransaction,
+              amount: terms.amount,
+              paid: offer.firstRead,
+              payer: account,
+              vault: terms.extra.splitfill.vault,
+            }),
+          );
+          toast({
+            tone: "success",
+            title: "Published and read",
+            body: "One payment. Opening your answer in the market.",
+          });
+          router.push(`/market/?pool=${id}`);
+          return;
+        }
+        if (!single && response && (response.status === 201 || response.status === 200)) {
           toast({ tone: "success", title: "Pool published", body: "Opening it in the market." });
           router.push(`/market/?pool=${id}`);
           return;
         }
-        if (response && response.status !== 202 && response.status !== 503) {
+        const retry = single ? [202, 502, 503] : [202, 503];
+        if (response && !retry.includes(response.status)) {
           const data = await response.json().catch(() => null);
           setStage({ kind: "refused", message: problem(response.status, data) });
           return;
@@ -366,7 +520,9 @@ export function PublishView() {
       }
       setStage({ kind: "quoted", offer });
       setError(
-        "The fee is signed and the gateway is still confirming it. It finishes on its own. Do not sign again: check the market in a few minutes.",
+        offer.mode === "single"
+          ? "The payment is signed and the gateway is still confirming it. It finishes on its own. Do not sign again: check the market in a few minutes."
+          : "The fee is signed and the gateway is still confirming it. It finishes on its own. Do not sign again: check the market in a few minutes.",
       );
     } catch (failure) {
       setStage({ kind: "quoted", offer });
@@ -395,8 +551,8 @@ export function PublishView() {
         <div>
           <h2 id="publish-title">Publish a public document</h2>
           <p className="muted">
-            Paste text that anyone may read. You pay a small fee once, then read it first at the
-            full price. Later readers pay less and you get rebates.
+            Paste text that anyone may read. You pay a small fee once and read it first at the full
+            price, in one payment. Later readers pay less and you get rebates.
           </p>
         </div>
         <span className="badge warn">Unreviewed</span>
@@ -465,12 +621,25 @@ export function PublishView() {
         </div>
       </div>
 
+      <div className="market-field">
+        <label htmlFor="publish-question">3. Your first question</label>
+        <input
+          id="publish-question"
+          type="text"
+          maxLength={2000}
+          value={question}
+          disabled={busy}
+          onChange={(event) => edit(() => setQuestion(event.target.value))}
+        />
+        <p className="field-hint">You read first, as reader 1. The answer opens in the market.</p>
+      </div>
+
       {stage.kind !== "quoted" && stage.kind !== "signing" && stage.kind !== "pending" && (
         <div className="claim-row">
           <button
             className="btn btn-primary"
             type="button"
-            disabled={!document || tooLarge || !model || busy}
+            disabled={!document || tooLarge || !model || !question.trim() || busy}
             onClick={() => void check()}
           >
             {stage.kind === "checking" ? "Checking…" : "Check the document"}
@@ -511,9 +680,18 @@ export function PublishView() {
         <div className="publish-offer">
           <dl>
             <dt>Publish fee</dt>
-            <dd>{money(offer.terms.amount)} USDC, paid once, not refunded</dd>
+            <dd>{money(offer.fee)} USDC, paid once, not refunded</dd>
             <dt>Your first read</dt>
-            <dd>{money(offer.firstRead)} USDC, the full prefill price, bought next</dd>
+            <dd>
+              {money(offer.firstRead)} USDC, the full prefill price,{" "}
+              {offer.mode === "single" ? "in the same payment" : "bought next"}
+            </dd>
+            {offer.mode === "single" && (
+              <>
+                <dt>One payment</dt>
+                <dd>{money(offer.terms.amount)} USDC in total</dd>
+              </>
+            )}
             <dt>Pool</dt>
             <dd>
               <code>{offer.terms.extra.splitfill.poolId}</code>
@@ -534,7 +712,7 @@ export function PublishView() {
           </dl>
 
           <div className="market-field">
-            <span className="field-label">3. Wallet</span>
+            <span className="field-label">4. Wallet</span>
             <WalletOnboarding network={network} wallet={wallet} needed={offer.terms.amount} />
           </div>
 
@@ -553,7 +731,9 @@ export function PublishView() {
                 {stage.kind === "signing"
                   ? stage.step === "attestation"
                     ? "Sign the statement…"
-                    : "Sign the fee…"
+                    : offer.mode === "single"
+                      ? "Sign the payment…"
+                      : "Sign the fee…"
                   : stage.kind === "pending"
                     ? "Confirming on chain…"
                     : "Sign and publish"}
@@ -568,20 +748,27 @@ export function PublishView() {
                     : !correct
                       ? `Switch to ${network.label}.`
                       : poor
-                        ? "Not enough test USDC for the fee."
+                        ? offer.mode === "single"
+                          ? "Not enough test USDC for the fee and the first read."
+                          : "Not enough test USDC for the fee."
                         : ""}
               </span>
             )}
             {stage.kind === "pending" && (
               <span className="muted" role="status">
-                The fee is signed. Waiting for the pool to open. Do not sign again.
+                {offer.mode === "single"
+                  ? "The payment is signed. Waiting for the pool to open and your answer. Do not sign again."
+                  : "The fee is signed. Waiting for the pool to open. Do not sign again."}
               </span>
             )}
           </div>
           <p className="field-hint">
             You sign two things. First a statement: &ldquo;{STATEMENT}&rdquo;, with this
             text&apos;s hash, valid for 30 days. It moves no funds. Nothing checks that it is true,
-            and it records that you said so. Then the fee, an exact transfer to the operator.
+            and it records that you said so. Then{" "}
+            {offer.mode === "single"
+              ? "one exact transfer to the operator for the fee and your first read. The vault records your read at the full prefill price."
+              : "the fee, an exact transfer to the operator."}
           </p>
         </div>
       )}

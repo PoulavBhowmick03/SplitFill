@@ -21,6 +21,8 @@ import {
 
 const PATH = "/v1/chat/completions";
 const STORAGE = "splitfill.pending-read.v1";
+/** /publish leaves the founder's answer here after one payment published and read. */
+export const FOUNDER_ANSWER = "splitfill.founder-answer.v1";
 const CHAIN = "eip155:84532";
 const USDC = "0x036cbd53842c5426634e7929541ec2318f3dcf7e";
 const localChain = "eip155:31337";
@@ -189,6 +191,43 @@ export function ReadPurchase({
       setStatus("Saved payment state could not be loaded.");
     }
   }, [networkReady, storageKey]);
+
+  // A founder who published and read in one payment lands here with its answer.
+  useEffect(() => {
+    if (!networkReady) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(FOUNDER_ANSWER) ?? "null");
+      if (saved?.pool !== pool.pool_id) return;
+      sessionStorage.removeItem(FOUNDER_ANSWER);
+      if (
+        typeof saved.answer !== "string" ||
+        !hash.test(saved.transaction) ||
+        !/^[1-9][0-9]*$/.test(saved.amount)
+      )
+        return;
+      setResult({
+        answer: saved.answer,
+        transaction: saved.transaction,
+        vault: hash.test(saved.vaultTransaction ?? "") ? saved.vaultTransaction : undefined,
+        amount: saved.amount,
+      });
+      if (
+        address.test(saved.vault ?? "") &&
+        address.test(saved.payer ?? "") &&
+        Number.isSafeInteger(saved.epoch) &&
+        /^[1-9][0-9]*$/.test(saved.paid ?? "")
+      )
+        rememberRebate(storageKey, {
+          pool: saved.pool,
+          epoch: saved.epoch,
+          payer: saved.payer,
+          paid: saved.paid,
+          vault: saved.vault,
+        });
+    } catch {
+      sessionStorage.removeItem(FOUNDER_ANSWER);
+    }
+  }, [networkReady, pool.pool_id, storageKey]);
 
   function remember(next: Purchase) {
     localStorage.setItem(storageKey, JSON.stringify(next));
@@ -867,7 +906,7 @@ export function ReadPurchase({
               <span className="ens-badge">{result.verifiedName}</span>
             </p>
           )}
-          {(purchase?.network ?? CHAIN) === localChain ? (
+          {(purchase?.network ?? network.network) === localChain ? (
             <dl className="market-facts">
               <div>
                 <dt>Payment transaction</dt>
