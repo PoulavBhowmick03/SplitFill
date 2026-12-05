@@ -70,7 +70,20 @@ A successful receipt supplies `transaction` for the USDC transfer and `vaultTran
 
 The Anvil rehearsal covers a mined transfer whose response is lost, restart reconciliation, and an expired authorization with no transfer.
 
-## Base Sepolia deployment
+## Current deployment (new operator)
+
+The first operator's keystore password was lost, so a new operator `0x3B661D4F06c11CA4319576B58161016F99DfcAe7` redeployed both contracts on chain `84532` on 2026-12-05. Sourcify reports `exact_match` for both. The operator approved up to 5 test USDC for rebate funding. No pool is registered on these contracts yet. The market operator registers it at deploy time, once the model alias of the inference host is known.
+
+| Contract | Address | Verified source |
+|---|---|---|
+| PoolRegistry | `0x4345d1AcE45D2597A1ABF34ADe9cDE5633bA19B0` | [Sourcify](https://repo.sourcify.dev/84532/0x4345d1AcE45D2597A1ABF34ADe9cDE5633bA19B0) |
+| RebateVault | `0xA30d72E7752ff6374788Ab6ebf1247591F811a71` | [Sourcify](https://repo.sourcify.dev/84532/0xA30d72E7752ff6374788Ab6ebf1247591F811a71) |
+
+Deployment transactions: [PoolRegistry](https://sepolia.basescan.org/tx/0xe3444243cff2836bd8ada5baaf6f1e5ee95f3577938d505c6ba152a9a8e4a59f), [RebateVault](https://sepolia.basescan.org/tx/0x8ce486303fbc6cbceb7906a06dcd00df0f872cd86f8ae3239e790b174eacaae7), [USDC approval](https://sepolia.basescan.org/tx/0x1e0f7271332fb067206387e36c92d3c70ffbf64b07d6e8a82df8d803d3c6f2d9).
+
+## Earlier Base Sepolia pilot (previous operator)
+
+Everything below is the earlier pilot. It ran on the first deployment, whose operator key is no longer usable, so those contracts are read-only evidence.
 
 The registry and vault deployed on chain `84532`. Sourcify reports exact matches for the creation and runtime bytecode. The operator approved up to 1 test USDC for rebate funding.
 
