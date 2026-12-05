@@ -129,3 +129,19 @@ Checked in headless Chrome at desktop and 390px widths against a Sepolia fork ca
 
 It forks only and sends nothing to Sepolia. It needs network access to a Sepolia RPC, so it is not part of `just check`.
 
+## 12. Live on Sepolia
+
+Provisioned on 2026-12-05 with `just ens-provision`. Re-check any time, read-only and with no key: `just ens-check`.
+
+| What | Value |
+|---|---|
+| Name | `splitfill.eth` |
+| Resolver | `0x565115931c575e3146002a2D0f7d2e1c77C85F09` |
+| Pay-to (resolved address) | `0x3B661D4F06c11CA4319576B58161016F99DfcAe7` |
+| Subregistry (readers) | `0xccbcd8246E5f404b716d409623e7fC26Cc9844ab` |
+| ERC-8004 agent | `#11688` in `0x8004A818BFB912233c491871b3d84c89A494BD9e` |
+| Readers | `reader-1` to `reader-5`, each owned by its own wallet, each with a valid ENSIP-28 consent |
+| Delegation | gateway wallet may write the `splitfill.readers` text key and is rejected on `agent-endpoint[http]` |
+
+The endpoint record is `https://splitfill-market.vercel.app`, which forwards to the Fly gateway. That gateway is not deployed yet, so the endpoint does not answer purchases yet.
+

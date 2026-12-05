@@ -12,7 +12,8 @@
     "apply": "node --experimental-strip-types src/apply.ts",
     "fleet": "node --experimental-strip-types src/fleet.ts",
     "delegate": "node --experimental-strip-types src/delegate.ts",
-    "provision": "node --experimental-strip-types src/run.ts"
+    "provision": "node --experimental-strip-types src/run.ts",
+    "check": "node --experimental-strip-types src/check.ts"
   },
   "dependencies": {
     "viem": "^2.35.0"

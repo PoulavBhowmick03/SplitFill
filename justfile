@@ -117,3 +117,7 @@ e2e-ens: setup build
     cd ens && pnpm install --frozen-lockfile
     uv run --project sdk/python --locked python bench/ens_demo.py
 
+# Read-only check of the live ENS state on Sepolia. No key, sends nothing.
+ens-check name="splitfill.eth":
+    cd ens && pnpm check {{name}}
+

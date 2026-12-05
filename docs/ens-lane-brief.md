@@ -6,7 +6,7 @@ For the person and agent who own the ENS work. Read `PLAN.md` (ENS lane, E-01 to
 Make ENS load-bearing: the SDK finds the gateway by name and refuses to pay if `payTo` differs from the resolved address; the gateway and dashboard show a payer's name as verified from its own signed ENSIP-28 consent; the reader fleet is a subtree of owned subnames; one text key is delegated to the gateway wallet; the name links to an ERC-8004 registry entry (ENSIP-25). Prize rules: names registered and resolving on Sepolia or mainnet, no hard-coded values, a live demo link. A video alone does not qualify.
 
 ## State
-`splitfill.eth` is registered on Sepolia. The whole flow is built and passes on a local fork of Sepolia against the real ENSv2 contracts. **Nothing has been written to real Sepolia yet.**
+`splitfill.eth` is registered and fully provisioned on Sepolia (see `docs/ens-identity.md` section 12). `just ens-check` verifies it read-only. What is left: the live gateway behind the endpoint record, and the video.
 
 ## Your order
 1. `SPLITFILL_ENS_OWNER=<owner address> just ens-rehearse`. No key, no real transaction. It must print PASSED.
