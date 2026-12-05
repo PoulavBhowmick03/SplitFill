@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import latency from "../public/latency.json";
+import { EnsPanel } from "./ens-panel";
 import { Market } from "./market";
 
 type Cohort = "urgent" | "batch";
@@ -107,6 +108,7 @@ export default function Page() {
           </a>
           <nav aria-label="Dashboard">
             <a href="#market">Market</a>
+            <a href="#ens">ENS</a>
             <a href="#receipts">Receipts</a>
             <a href="#latency">Latency</a>
           </nav>
@@ -131,6 +133,8 @@ export default function Page() {
         </section>
 
         <Market />
+
+        <EnsPanel />
         <h2 className="replay-heading">30-reader demo replay</h2>
         <div className="summary">
           <section className="founder card" aria-labelledby="founder">

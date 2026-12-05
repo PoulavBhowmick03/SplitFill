@@ -109,3 +109,10 @@ Scope caveat from the docs: a scoped grant covers that key on every name the res
 `just ens-provision <Sepolia RPC>` runs the same flow on real Sepolia with a testnet key. It needs `SPLITFILL_SMOKE_KEY`, `SPLITFILL_GATEWAY_URL`, `SPLITFILL_PAY_TO` and `SPLITFILL_GATEWAY_WALLET`. It refuses to start without Sepolia ETH on the sender, skips the destructive prune demo, and keeps reader wallet keys in `ens/.fleet/keys.json` (gitignored). Set `SPLITFILL_AGENT_ID` to reuse an existing registry entry on a rerun.
 
 Last fork run, 2026-12-05, against the live `splitfill.eth` resolver: 5 of 5 readers verified and owned by their own wallets, a stranger rejected, the delegated key write rejected before the grant and allowed after it, any other key still rejected, a pruned reader rejected and a regrown one verified, and the registry entry linked to the name while a different entry was not. The Python SDK read the same name and returned the endpoint, payTo, context and payment preference with nothing hard-coded.
+
+## 10. The dashboard reads it live
+
+The ENS card on the dashboard (`dashboard/app/ens.ts`, `ens-panel.tsx`) reads the name from Sepolia through the Universal Resolver when the page loads. It shows the pay-to address, endpoint, payment preference, the ENSIP-25 link, and every reader under `reader-1..12`, and it re-verifies each reader's ENSIP-28 consent in the browser with `verifyTypedData`. The registry entry is found from the `erc8004` field of the name's `agent-context` record, so no id is stored in the page. The only configuration is the RPC (`NEXT_PUBLIC_ENS_RPC_URL`, default a public Sepolia RPC) and the starting name (`NEXT_PUBLIC_ENS_NAME`, default `splitfill.eth`).
+
+Checked in headless Chrome at desktop and 390px widths against a Sepolia fork carrying the rehearsed state: 5 of 6 readers verified, with the reader pruned in that run shown as not verified.
+

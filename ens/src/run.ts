@@ -349,7 +349,17 @@ async function main(): Promise<void> {
     const [registered] = await sendAs(owner, [buildRegisterAgent(cardDataUri(card))]);
     agentId = agentIdFromReceipt(registered.logs);
   }
-  await sendAs(owner, [buildLinkAgent({ name: PARENT, resolver, chainId: sepolia.id, agentId })]);
+  // The context record also tells clients which registry entry to check, so a
+  // dashboard can find it from the name alone instead of a stored id.
+  const context = JSON.stringify({
+    role: "kv-cache-gateway",
+    protocol: "x402",
+    erc8004: { registry: SEPOLIA_ERC8004_IDENTITY, chainId: sepolia.id, agentId: agentId.toString() },
+  });
+  await sendAs(owner, [
+    buildLinkAgent({ name: PARENT, resolver, chainId: sepolia.id, agentId }),
+    write("agent-context", context),
+  ]);
   const readCard = async (id: bigint) =>
     parseCardUri(
       await pub.readContract({ address: SEPOLIA_ERC8004_IDENTITY, abi: erc8004Abi, functionName: "tokenURI", args: [id] }),

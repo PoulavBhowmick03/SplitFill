@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createPublicClient, http } from "viem";
-import { mainnet } from "viem/chains";
 import { normalize } from "viem/ens";
+import { createEnsClient, readProfile } from "./ens";
 import { ReadPurchase } from "./read-purchase";
 
 type Pool = {
@@ -33,8 +32,6 @@ type EnsGateway = {
   endpoint?: string;
 };
 
-const ENS_RPC =
-  process.env.NEXT_PUBLIC_ENS_RPC_URL ?? "https://ethereum-rpc.publicnode.com";
 const explorer = (hash: string) => `https://sepolia.basescan.org/tx/${hash}`;
 const usdc = (units: string) => {
   const amount = units.padStart(7, "0");
@@ -141,29 +138,15 @@ export function Market() {
     setEnsGateway(undefined);
     try {
       const normalized = normalize(raw);
-      const client = createPublicClient({
-        chain: mainnet,
-        transport: http(ENS_RPC),
-      });
-      const address = await client.getEnsAddress({ name: normalized });
-      if (!address) {
-        setEnsError(`No address record resolves for ${normalized} on Ethereum.`);
+      const profile = await readProfile(createEnsClient(), normalized);
+      if (!profile) {
+        setEnsError(`No address record resolves for ${normalized} on Sepolia.`);
         return;
       }
-      const endpoint =
-        (await client.getEnsText({
-          name: normalized,
-          key: "agent-endpoint[http]",
-        })) ??
-        (await client.getEnsText({
-          name: normalized,
-          key: "agent-endpoint",
-        })) ??
-        undefined;
       setEnsGateway({
         name: normalized,
-        address,
-        endpoint: endpoint || undefined,
+        address: profile.address,
+        endpoint: profile.endpoint,
       });
     } catch {
       setEnsError("ENS lookup failed.");
@@ -252,7 +235,7 @@ export function Market() {
         </select>
       </div>
       <div className="market-select">
-        <label htmlFor="gateway-ens-name">Verify gateway ENS (Ethereum)</label>
+        <label htmlFor="gateway-ens-name">Verify gateway ENS (Sepolia)</label>
         <input
           id="gateway-ens-name"
           type="text"

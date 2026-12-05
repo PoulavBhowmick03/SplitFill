@@ -775,3 +775,87 @@ tbody tr:nth-child(even) {
   background: var(--surface);
   color: var(--ink);
 }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.ens-card {
+  margin-bottom: 24px;
+}
+.ens-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ens-form input {
+  min-width: 0;
+  width: min(280px, 100%);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.ens-form button {
+  padding: 8px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: white;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ens-form button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+.ens-checks {
+  display: grid;
+  gap: 0;
+  margin: 12px 0 0;
+}
+.ens-checks div {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #e8dfd1;
+}
+.ens-checks dt {
+  color: var(--muted);
+}
+.ens-checks dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ens-warn {
+  color: #8a3b12;
+}
+@media (max-width: 700px) {
+  .ens-checks div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+@media (max-width: 700px) {
+  /* The consent is the point of this table. Drop the account column to fit it. */
+  .ens-card table {
+    min-width: 0;
+  }
+  .ens-card th:nth-child(2),
+  .ens-card td:nth-child(2) {
+    display: none;
+  }
+  .ens-card td:nth-child(3) {
+    white-space: normal;
+  }
+}
+
