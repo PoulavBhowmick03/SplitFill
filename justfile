@@ -144,6 +144,19 @@ ens-check name="splitfill.eth":
 modal-deploy:
     uvx modal deploy serving/modal_vllm.py
 
+# Wake the GPU and wait until it answers, before a demo or a recording. Needs VLLM_URL and
+# VLLM_API_KEY in the environment. A cold start takes about 4 minutes.
+modal-warm:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${VLLM_URL:?set VLLM_URL}" "${VLLM_API_KEY:?set VLLM_API_KEY}"
+    for i in $(seq 1 60); do
+        code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $VLLM_API_KEY" "$VLLM_URL/v1/models" || true)
+        [ "$code" = "200" ] && { echo "engine ready after about $((i * 10))s"; exit 0; }
+        sleep 10
+    done
+    echo "engine did not answer in 10 minutes" >&2; exit 1
+
 # Stop the always-warm GPU when the demo is over.
 modal-stop:
     uvx modal app stop splitfill-vllm

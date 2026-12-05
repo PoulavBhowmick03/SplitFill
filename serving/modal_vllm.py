@@ -34,7 +34,11 @@ REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
 # The gateway pool names its model by one of these aliases.
 SERVED_NAMES = ["splitfill-a", "splitfill-b"]
 GPU = os.environ.get("SPLITFILL_MODAL_GPU", "L4")
-MIN_CONTAINERS = int(os.environ.get("SPLITFILL_MODAL_MIN", "1"))
+# Cheapest by default: no warm replica, and a short idle window. The first read after an
+# idle stretch waits for a cold start (about 4 minutes) and the prefix cache is lost.
+# Set SPLITFILL_MODAL_MIN=1 for a demo or judging window, then back to 0.
+MIN_CONTAINERS = int(os.environ.get("SPLITFILL_MODAL_MIN", "0"))
+SCALEDOWN_SECONDS = int(os.environ.get("SPLITFILL_MODAL_SCALEDOWN", "300"))
 PORT = 8000
 MINUTES = 60
 
@@ -60,7 +64,7 @@ hf_cache = modal.Volume.from_name("splitfill-hf-cache", create_if_missing=True)
     # is lost whenever the container stops, and the first read then waits for a cold start.
     min_containers=MIN_CONTAINERS,
     max_containers=1,
-    scaledown_window=20 * MINUTES,
+    scaledown_window=SCALEDOWN_SECONDS,
     startup_timeout=15 * MINUTES,
     volumes={"/root/.cache/huggingface": hf_cache},
     secrets=[modal.Secret.from_name("splitfill-vllm")],
