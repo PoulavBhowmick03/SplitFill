@@ -29,7 +29,7 @@ check: setup build
     uv run --project sdk/python --locked python bench/facilitated_demo.py --async-read
     uv run --project sdk/python --locked python bench/market_demo.py --output bench/artifacts/market-anvil.json
     uv run --project agents --locked python -m agents.demo --output bench/artifacts/agent-check.json
-    cd dashboard && pnpm install --frozen-lockfile && pnpm lint && pnpm build
+    cd dashboard && pnpm install --frozen-lockfile && pnpm lint && pnpm test && pnpm build
 
 demo: setup build
     uv run --no-project python bench/local_demo.py

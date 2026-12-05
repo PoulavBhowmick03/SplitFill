@@ -4,6 +4,7 @@ import { GeistSans } from "geist/font/sans";
 import type { ReactNode } from "react";
 import "./style.css";
 import "./shell.css";
+import "./landing.css";
 import { SiteHeader } from "./site-header";
 
 export const metadata: Metadata = {
@@ -12,8 +13,9 @@ export const metadata: Metadata = {
     "Agents reading the same public document share one prefill. The n-th reader pays C/n, and earlier readers get rebates. Testnet.",
 };
 
-// Dark first. A stored choice wins. Runs before paint so there is no flash.
-const themeScript = `try{var t=localStorage.getItem("splitfill-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark"}catch(e){document.documentElement.dataset.theme="dark"}`;
+// Dark first. A stored choice wins, and ?theme=light or ?theme=dark overrides it for one visit.
+// Runs before paint so there is no flash.
+const themeScript = `var t="dark";try{t=localStorage.getItem("splitfill-theme")==="light"?"light":"dark"}catch(e){}var q=new URLSearchParams(location.search).get("theme");if(q==="light"||q==="dark")t=q;document.documentElement.dataset.theme=t`;
 
 export default function Layout({ children }: { children: ReactNode }) {
   return (
