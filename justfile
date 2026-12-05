@@ -111,3 +111,9 @@ ens-rehearse rpc="https://ethereum-sepolia-rpc.publicnode.com":
 ens-provision rpc:
     cd ens && pnpm provision {{rpc}} --live
 
+# ENS-mode end to end on the local stack, with a local fork of Sepolia. Nothing is sent to Sepolia.
+# Needs SPLITFILL_ENS_OWNER (the address that owns the name).
+e2e-ens: setup build
+    cd ens && pnpm install --frozen-lockfile
+    uv run --project sdk/python --locked python bench/ens_demo.py
+

@@ -116,3 +116,16 @@ The ENS card on the dashboard (`dashboard/app/ens.ts`, `ens-panel.tsx`) reads th
 
 Checked in headless Chrome at desktop and 390px widths against a Sepolia fork carrying the rehearsed state: 5 of 6 readers verified, with the reader pruned in that run shown as not verified.
 
+## 11. ENS-mode end to end
+
+`SPLITFILL_ENS_OWNER=<owner address> just e2e-ens` runs the real gateway, the real `ens/` verifier and a local Anvil chain. The verifier reads a local fork of Sepolia where the owner has published one reader's ENSIP-28 consent for the local chain id. Four readers pay:
+
+| Reader | Claim | Result |
+|---|---|---|
+| 1 | its own name, consent published | `verified_name` in the receipt |
+| 2 | its own name, no consent | read settles, no `verified_name` |
+| 3 | reader 1's name | read settles, no `verified_name` |
+| 4 | no claim | read settles, no `verified_name` |
+
+It forks only and sends nothing to Sepolia. It needs network access to a Sepolia RPC, so it is not part of `just check`.
+
