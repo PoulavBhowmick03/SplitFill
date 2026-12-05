@@ -44,6 +44,7 @@ The current ledger-based residency assumption fails D1 under eviction. Keep sett
 
 - G-05 P: fee sampling and rent passed locally. The operator rollover command waits for exhausted rent, checkpoints the old epoch, and publishes the new one. The dedicated Metal run forced cache eviction and checked the old receipt after restart.
 - B-01 I/T: complete for Anvil and Metal. Anvil measured paid and claimable amounts at 1, 2, 5, 10, and 30 readers. Metal measured isolated and pooled latency at two prompt lengths. See [benchmark results](README.md#isolated-and-pooled-benchmarks). CUDA remains unverified.
+- UI overhaul (human reader is the demo hero): DONE so far, dark-first design system with light mode, Geist fonts, shared header and footer, routes /market /agents /pool /docs, legacy styles re-themed. TODO: landing page with the interactive pool curve, x402 step view on /market, per-reader profiles on /agents, live ledger on /pool, agent docs with llms.txt and OpenAPI, toasts, skeleton states.
 - D-01 T or I: Next.js dashboard with receipt replay, cohort filters, measured Metal TTFT, and a live market quote preview. Chrome checked the HTTPS pilot.
 
 ### ENS lane (ENSv2 agent identity)

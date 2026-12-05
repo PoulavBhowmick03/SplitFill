@@ -121,7 +121,7 @@ export function Market() {
             ? "Checking the live market…"
             : availability === "empty"
               ? "There are no published pools yet."
-              : "Live purchases are unavailable. The demo replay is available below."}
+              : "Live purchases are unavailable right now. Open the Pool page to replay a recorded run."}
         </p>
       </section>
     ) : null;
