@@ -11,7 +11,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::Response,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use hmac::Mac;
 use serde::Deserialize;
@@ -23,18 +23,54 @@ use super::{
     fee_history, get_rebate, hash_pool_id, pending, pool_details, rpc, valid_hex,
 };
 
+mod publish;
+
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Listing {
     model: String,
     document: String,
     epoch: u64,
+    /// Set when a user published the pool through `POST /v1/pools`. Absent for the operator's own pools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publisher: Option<Publisher>,
+}
+
+/// Who published a pool. Nothing here is reviewed: the wallet only signed that the text is public.
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Publisher {
+    address: String,
+    /// An ENS name the gateway's verifier confirmed for `address` at publish time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// A label the publisher supplied. Never fetched or checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    published_at: u64,
+    fee_transaction: String,
+}
+
+impl Publisher {
+    fn public(&self) -> Value {
+        let who = self.name.as_deref().unwrap_or(&self.address);
+        json!({
+            "address": self.address,
+            "name": self.name,
+            "source": self.source,
+            "published_at": self.published_at,
+            "reviewed": false,
+            "label": format!("published by {who}, unreviewed"),
+        })
+    }
 }
 
 #[derive(Default)]
 struct Catalog {
     listings: Vec<Listing>,
     pools: BTreeMap<String, BTreeMap<u64, Arc<App>>>,
+    /// User-published pools, by pool ID. A rollover by the operator keeps the label.
+    publishers: BTreeMap<String, Publisher>,
 }
 
 struct Market {
@@ -42,6 +78,7 @@ struct Market {
     path: PathBuf,
     admin: String,
     catalog: RwLock<Catalog>,
+    publishing: Option<publish::Publishing>,
 }
 
 #[derive(Default, Deserialize)]
@@ -92,6 +129,11 @@ pub(super) async fn router(mut template: Config, path: PathBuf) -> Result<Router
     };
     for listing in listings {
         let app = listing.build(&template, &path).await?;
+        if let Some(publisher) = &listing.publisher {
+            catalog
+                .publishers
+                .insert(app.config.pool.id.clone(), publisher.clone());
+        }
         let epochs = catalog.pools.entry(app.config.pool.id.clone()).or_default();
         if let Some((last, previous)) = epochs.last_key_value() {
             if listing.epoch <= *last {
@@ -102,15 +144,23 @@ pub(super) async fn router(mut template: Config, path: PathBuf) -> Result<Router
         epochs.insert(listing.epoch, app);
         catalog.listings.push(listing);
     }
+    let publishing = publish::Publishing::load(&template, &path)?;
     let market = Arc::new(Market {
         template,
         path,
         admin,
         catalog: RwLock::new(catalog),
+        publishing,
     });
+    publish::resume_pending(&market).await?;
     Ok(Router::new()
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
-        .route("/v1/pools", get(pools))
+        .route(
+            "/v1/pools",
+            get(pools)
+                .post(publish::create)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/v1/pools/{id}", get(details))
         .route("/v1/pools/{id}/document", get(document))
         .route("/v1/pools/{id}/rebate", get(rebate))
@@ -122,6 +172,7 @@ pub(super) async fn router(mut template: Config, path: PathBuf) -> Result<Router
             "/v1/operator/pools",
             post(publish).layer(DefaultBodyLimit::max(300 * 1024)),
         )
+        .route("/v1/operator/pools/{id}", delete(unpublish))
         .with_state(market))
 }
 
@@ -189,7 +240,11 @@ async fn publish(
     Json(listing): Json<Listing>,
 ) -> Result<Json<Value>, ApiError> {
     require_operator(&headers, &market.admin)?;
+    Ok(Json(add_listing(&market, listing).await?))
+}
 
+/// Add a registered pool epoch to the catalog. Shared by the operator and user publishing.
+async fn add_listing(market: &Market, listing: Listing) -> Result<Value, ApiError> {
     let id = format!(
         "0x{}",
         hex::encode(hash_pool_id(&listing.model, &listing.document).map_err(catalog_error)?)
@@ -204,7 +259,7 @@ async fn publish(
         Some(old) => {
             let ledger = old.ledger.lock().await;
             if listing.epoch == old.config.pool.epoch {
-                return Ok(Json(pool_details(old, &id, &ledger)?));
+                return pool_details(old, &id, &ledger);
             }
             if old.config.pool.epoch.checked_add(1) != Some(listing.epoch) {
                 return Err(bad_request("publish the next epoch in sequence"));
@@ -223,6 +278,7 @@ async fn publish(
     let registry = market.template.registry.as_deref().ok_or_else(pending)?;
     validate_registry(&app, registry).await?;
 
+    let publisher = listing.publisher.clone();
     let mut listings = catalog.listings.clone();
     listings.push(listing);
     write_catalog(&market.path, &listings).map_err(catalog_error)?;
@@ -236,8 +292,79 @@ async fn publish(
         .entry(id.clone())
         .or_default()
         .insert(app.config.pool.epoch, app.clone());
+    if let Some(publisher) = publisher {
+        catalog.publishers.insert(id.clone(), publisher);
+    }
     let ledger = app.ledger.lock().await;
-    Ok(Json(pool_details(&app, &id, &ledger)?))
+    let mut details = pool_details(&app, &id, &ledger)?;
+    label(&mut details, catalog.publishers.get(&id));
+    Ok(details)
+}
+
+/// Mark a user-published pool as such in every public view of it.
+fn label(details: &mut Value, publisher: Option<&Publisher>) {
+    if let Some(publisher) = publisher {
+        details["published_by"] = publisher.public();
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unpublish {
+    #[serde(default)]
+    block: bool,
+}
+
+/// Stop serving a pool. Loopback only, with the operator token. With `?block=true` the
+/// content hash also goes on the publish blocklist, so nobody can publish it again.
+async fn unpublish(
+    State(market): State<Arc<Market>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<Unpublish>,
+) -> Result<Json<Value>, ApiError> {
+    require_operator(&headers, &market.admin)?;
+    let mut catalog = market.catalog.write().await;
+    let epochs = catalog.pools.get(&id).ok_or_else(missing_pool)?;
+    for app in epochs.values() {
+        if app.ledger.lock().await.has_pending()? {
+            return Err(pending());
+        }
+    }
+    let content_hash = epochs
+        .last_key_value()
+        .map(|(_, app)| app.config.pool.content_hash.clone())
+        .ok_or_else(missing_pool)?;
+    if query.block {
+        market
+            .publishing
+            .as_ref()
+            .ok_or_else(|| bad_request("no publish blocklist is configured"))?
+            .block(&content_hash)?;
+    }
+    let mut listings = Vec::with_capacity(catalog.listings.len());
+    for listing in &catalog.listings {
+        let listed = hash_pool_id(&listing.model, &listing.document).map_err(catalog_error)?;
+        if format!("0x{}", hex::encode(listed)) != id {
+            listings.push(listing.clone());
+        }
+    }
+    write_catalog(&market.path, &listings).map_err(catalog_error)?;
+    let removed = catalog.pools.remove(&id).unwrap_or_default();
+    for app in removed.values() {
+        retire(app);
+    }
+    catalog.listings = listings;
+    let published = catalog.publishers.remove(&id).is_some();
+    Ok(Json(json!({
+        "pool_id": id,
+        "removed_epochs": removed.len(),
+        "was_user_published": published,
+        "blocked": query.block,
+        "note": "The gateway no longer lists or serves this pool. The registry entry and \
+                 the vault stay on chain, and readers can still claim their rebates. Call \
+                 endEpoch with the operator key to close the epoch on chain.",
+    })))
 }
 
 fn write_catalog(path: &FilePath, listings: &[Listing]) -> Result<(), BoxError> {
@@ -343,10 +470,8 @@ async fn pools(
     State(market): State<Arc<Market>>,
     Query(filter): Query<Filter>,
 ) -> Result<Json<Value>, ApiError> {
-    let apps: Vec<_> = market
-        .catalog
-        .read()
-        .await
+    let catalog = market.catalog.read().await;
+    let apps: Vec<_> = catalog
         .pools
         .values()
         .filter_map(|epochs| epochs.last_key_value().map(|(_, app)| app))
@@ -367,7 +492,9 @@ async fn pools(
     let mut pools = Vec::with_capacity(apps.len());
     for app in apps {
         let ledger = app.ledger.lock().await;
-        pools.push(pool_details(&app, &app.config.pool.id, &ledger)?);
+        let mut details = pool_details(&app, &app.config.pool.id, &ledger)?;
+        label(&mut details, catalog.publishers.get(&app.config.pool.id));
+        pools.push(details);
     }
     Ok(Json(json!({"pools": pools})))
 }
@@ -378,7 +505,12 @@ async fn details(
 ) -> Result<Json<Value>, ApiError> {
     let app = market.select(&id, None).await?;
     let ledger = app.ledger.lock().await;
-    Ok(Json(pool_details(&app, &id, &ledger)?))
+    let mut details = pool_details(&app, &id, &ledger)?;
+    label(
+        &mut details,
+        market.catalog.read().await.publishers.get(&id),
+    );
+    Ok(Json(details))
 }
 
 async fn document(
@@ -386,7 +518,12 @@ async fn document(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let app = market.select(&id, None).await?;
-    Ok(Json(super::document_details(&app.config.pool, &id)?))
+    let mut details = super::document_details(&app.config.pool, &id)?;
+    label(
+        &mut details,
+        market.catalog.read().await.publishers.get(&id),
+    );
+    Ok(Json(details))
 }
 
 fn quoted_epoch(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {

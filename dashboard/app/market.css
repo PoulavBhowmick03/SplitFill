@@ -542,3 +542,12 @@
     grid-template-columns: 1fr;
   }
 }
+
+.publisher-note {
+  margin-top: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.publisher-source {
+  color: var(--ink);
+}

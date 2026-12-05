@@ -18,6 +18,14 @@ Use `canonical_messages(document, question)` to see the document-first structure
 
 If the client raises `SettlementUnknown`, retain the original signed read. When the gateway can reconcile the payment, submit that same signed read to retrieve its receipt. Keep the signed authorization private.
 
+## Ask about a new document
+
+`Client.find_pool(document, model=...)` hashes the canonical text and returns its pool, or `None`. It spends nothing.
+
+`Client.read_or_create(document, model, question, policy, private_key)` looks the text up. If it has no pool, it publishes it: it checks that the quote names this exact text, signs the publisher attestation itself, pays the fee, and waits for the pool to open. Then it buys one read, as reader 1 at the full price. `policy.max_amount` bounds the fee and the read together. `Client.publish(...)` does only the publishing step.
+
+A fee that is still confirming is never signed twice: the client resends the same signed request. If it still has no answer, it raises `SettlementUnknown`. If the fee was paid but the read was refused, it raises `ReadAfterPublishFailed` with the publication.
+
 ## Resume a paid read
 
 The facilitated gateway supports `Client.start(signed_read)` and

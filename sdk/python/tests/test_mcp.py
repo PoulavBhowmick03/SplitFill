@@ -135,9 +135,10 @@ def test_initialize_and_notification(tmp_path) -> None:
 def test_read_only_server_has_no_buy_tool(tmp_path) -> None:
     instance, _ = server(tmp_path)
     names = [item["name"] for item in rpc(instance, "tools/list")["result"]["tools"]]
-    assert names == ["find_gateway", "list_pools", "quote"]
-    result = tool(instance, "buy", {})
-    assert result["isError"] and "unknown tool" in result["content"][0]["text"]
+    assert names == ["find_gateway", "list_pools", "find_pool", "quote"]
+    for spending in ("buy", "read_or_create"):
+        result = tool(instance, spending, {})
+        assert result["isError"] and "unknown tool" in result["content"][0]["text"]
 
 
 def test_find_list_and_quote(tmp_path) -> None:

@@ -1,0 +1,1212 @@
+//! `POST /v1/pools`: a buyer publishes a public document it wants to ask about.
+//!
+//! Publishing is a by-product of the first read. The publisher pays a small fee that
+//! covers registration gas, signs that the text is public, and then buys its own read
+//! as reader 1 at the full prefill price. The fee goes to the operator's `payTo`
+//! address and never touches the vault or the rebate math.
+//!
+//! The gateway holds no signing key. The settlement bridge checks the attestation,
+//! settles the fee and sends `register` and `startEpoch` with the operator key. Only
+//! then does the gateway add the pool to its catalog.
+
+use std::{
+    collections::HashSet,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path as FilePath, PathBuf},
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
+
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hmac::Mac;
+use reqwest::{Client, Url};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use super::{Listing, Market, Publisher, add_listing, catalog_error};
+use crate::{
+    ApiError, Authorization, BoxError, Config, Hmac, QUOTE_TIMEOUT_SECONDS, Sha256, bad_request,
+    digest, encode, hash_pool_id, http_client, identity, parse_url, pending, pricing, unix_time,
+    valid_hex,
+};
+
+/// Pasted text only. The gateway never fetches a URL for a publisher.
+pub(super) const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
+const MAX_SOURCE_BYTES: usize = 200;
+const MAX_ATTESTATION_SECONDS: u64 = 366 * 24 * 3600;
+const RESUME_INTERVAL: Duration = Duration::from_secs(3);
+/// About ten minutes. After that the publish waits for a retry or a restart.
+const RESUME_ATTEMPTS: u32 = 200;
+/// Must match `PUBLISH_STATEMENT` in serving/facilitated_settlement.py.
+const STATEMENT: &str = "I confirm this document is public and I may publish it";
+const DOMAIN_NAME: &str = "SplitFill Publisher";
+const NOTICE: &str = "Nothing checks that this document is public. Anyone can read its full \
+                      text through GET /v1/pools/{id}/document, and the pool is labelled \
+                      unreviewed with the publisher's address.";
+
+pub(super) struct Publishing {
+    fee: u128,
+    max: usize,
+    interval: u64,
+    models: Vec<String>,
+    blocklist: Option<PathBuf>,
+    public: Url,
+    client: Client,
+    identity: Arc<dyn identity::AgentIdentity>,
+    /// One publish at a time, so the pool cap and the wallet limit hold.
+    store: Mutex<Connection>,
+    /// Publishes with a background task finishing them.
+    resuming: StdMutex<HashSet<String>>,
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.into())
+}
+
+impl Publishing {
+    /// Publishing is off unless `SPLITFILL_PUBLISH_ENABLED=true`.
+    pub(super) fn load(template: &Config, path: &FilePath) -> Result<Option<Self>, BoxError> {
+        if env_or("SPLITFILL_PUBLISH_ENABLED", "false") != "true" {
+            return Ok(None);
+        }
+        if !template.facilitated {
+            return Err("publishing needs facilitated settlement".into());
+        }
+        let fee: u128 = env_or("SPLITFILL_PUBLISH_FEE", "10000").parse()?;
+        let max: usize = env_or("SPLITFILL_PUBLISH_MAX", "50").parse()?;
+        let interval: u64 = env_or("SPLITFILL_PUBLISH_INTERVAL_SECONDS", "3600").parse()?;
+        if fee == 0 || max == 0 {
+            return Err("SPLITFILL_PUBLISH_FEE and SPLITFILL_PUBLISH_MAX must be positive".into());
+        }
+        let models: Vec<String> = env_or("SPLITFILL_PUBLISH_MODELS", "splitfill-a,splitfill-b")
+            .split(',')
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if models.is_empty() {
+            return Err("SPLITFILL_PUBLISH_MODELS must name at least one model".into());
+        }
+        let blocklist = std::env::var_os("SPLITFILL_PUBLISH_BLOCKLIST").map(PathBuf::from);
+        let identity: Arc<dyn identity::AgentIdentity> = match &template.ens_verifier {
+            Some(endpoint) => Arc::new(identity::HttpIdentity::new(endpoint.clone())?),
+            None => Arc::new(identity::NoIdentity),
+        };
+        let store = Connection::open(path.join("publish.sqlite3"))?;
+        store.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        init_store(&store)?;
+        Ok(Some(Self {
+            fee,
+            max,
+            interval,
+            models,
+            blocklist,
+            public: parse_url("SPLITFILL_PUBLIC_URL")?,
+            client: http_client(None)?,
+            identity,
+            store: Mutex::new(store),
+            resuming: StdMutex::new(HashSet::new()),
+        }))
+    }
+
+    fn blocked(&self, content_hash: &str) -> Result<bool, ApiError> {
+        let Some(path) = &self.blocklist else {
+            return Ok(false);
+        };
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(catalog_error(error)),
+        };
+        Ok(blocklist_contains(&text, content_hash))
+    }
+
+    pub(super) fn block(&self, content_hash: &str) -> Result<(), ApiError> {
+        let path = self
+            .blocklist
+            .as_ref()
+            .ok_or_else(|| bad_request("no publish blocklist is configured"))?;
+        if self.blocked(content_hash)? {
+            return Ok(());
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(catalog_error)?;
+        writeln!(file, "{content_hash}").map_err(catalog_error)?;
+        file.sync_all().map_err(catalog_error)
+    }
+
+    fn pools_url(&self) -> String {
+        format!("{}v1/pools", self.public)
+    }
+}
+
+fn init_store(store: &Connection) -> rusqlite::Result<()> {
+    store.execute_batch(
+        "CREATE TABLE IF NOT EXISTS publications (
+             key TEXT PRIMARY KEY,
+             proof TEXT NOT NULL,
+             payer TEXT NOT NULL,
+             pool_id TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'failed')),
+             job TEXT NOT NULL
+         );",
+    )
+}
+
+/// User-published pools listed now plus publishes in flight must stay under the cap.
+fn check_capacity(published: usize, in_flight: usize, max: usize) -> Result<(), ApiError> {
+    if published + in_flight >= max {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this gateway holds its maximum of user-published pools; try again later",
+        ));
+    }
+    Ok(())
+}
+
+/// One publish per wallet per interval. Rejected attempts do not count.
+fn check_rate(store: &Connection, payer: &str, now: u64, interval: u64) -> Result<(), ApiError> {
+    let recent: i64 = store.query_row(
+        "SELECT COUNT(*) FROM publications
+         WHERE payer = ?1 AND status != 'failed' AND created_at > ?2",
+        params![payer, now.saturating_sub(interval) as i64],
+        |row| row.get(0),
+    )?;
+    if recent > 0 {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "this wallet published recently; try again later",
+        ));
+    }
+    Ok(())
+}
+
+/// The signed fee must be exactly the quoted fee, to `payTo`, under the quoted nonce and expiry.
+fn check_fee(
+    payment: &Authorization,
+    terms: &Value,
+    fee: u128,
+    pay_to: &str,
+) -> Result<(), ApiError> {
+    let authorization = &payment.payload["payload"]["authorization"];
+    let offered = terms["extra"]["splitfill"]["quoteExpiresAt"].as_u64();
+    if payment.payload["accepted"] != *terms
+        || Some(payment.valid_before) != offered
+        || !terms["extra"]["splitfill"]["noncePrefix"]
+            .as_str()
+            .is_some_and(|prefix| payment.nonce.starts_with(prefix))
+        || authorization["value"].as_str() != Some(fee.to_string().as_str())
+        || !authorization["to"]
+            .as_str()
+            .is_some_and(|to| to.eq_ignore_ascii_case(pay_to))
+    {
+        return Err(ApiError(
+            StatusCode::PAYMENT_REQUIRED,
+            "the fee authorization does not match the publish quote",
+        ));
+    }
+    Ok(())
+}
+
+/// The attestation must come from the wallet that pays. The bridge then recovers the signer.
+fn check_publisher(attestation: Option<Attestation>, payer: &str) -> Result<Attestation, ApiError> {
+    let attestation = attestation.ok_or_else(|| {
+        bad_request("sign the publisher attestation and send it in X-SplitFill-Attestation")
+    })?;
+    if !attestation.publisher.eq_ignore_ascii_case(payer) {
+        return Err(bad_request(
+            "the attestation must be signed by the wallet that pays the fee",
+        ));
+    }
+    Ok(attestation)
+}
+
+/// One content hash per line. Blank lines and lines starting with `#` are ignored.
+fn blocklist_contains(text: &str, content_hash: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .any(|line| line.eq_ignore_ascii_case(content_hash))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PublishRequest {
+    document: String,
+    model: String,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+/// A short label such as a URL or a citation. Shown as given, never fetched.
+fn clean_source(source: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let source = source.trim();
+    if source.is_empty() {
+        return Ok(None);
+    }
+    if source.len() > MAX_SOURCE_BYTES || source.chars().any(char::is_control) {
+        return Err(bad_request(
+            "source must be a single line of at most 200 bytes",
+        ));
+    }
+    Ok(Some(source.to_owned()))
+}
+
+/// The publisher's signed statement, sent base64-encoded in `X-SplitFill-Attestation`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Attestation {
+    publisher: String,
+    content_hash: String,
+    expires_at: u64,
+    signature: String,
+}
+
+impl Attestation {
+    /// Checks shape and expiry. The bridge recovers the signer before any fee or gas.
+    fn parse(headers: &HeaderMap, content_hash: &str, now: u64) -> Result<Option<Self>, ApiError> {
+        let Some(value) = headers.get("x-splitfill-attestation") else {
+            return Ok(None);
+        };
+        let invalid = || bad_request("invalid X-SplitFill-Attestation");
+        let bytes = STANDARD
+            .decode(value.as_bytes())
+            .ok()
+            .filter(|bytes| bytes.len() <= 2048)
+            .ok_or_else(invalid)?;
+        let attestation: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if !valid_hex(&attestation.publisher, 20)
+            || !valid_hex(&attestation.signature, 65)
+            || !attestation.content_hash.eq_ignore_ascii_case(content_hash)
+        {
+            return Err(bad_request(
+                "the attestation must name this document's content hash",
+            ));
+        }
+        if attestation.expires_at <= now
+            || attestation.expires_at > now.saturating_add(MAX_ATTESTATION_SECONDS)
+        {
+            return Err(bad_request(
+                "the attestation must expire in the future and within one year",
+            ));
+        }
+        Ok(Some(attestation))
+    }
+
+    fn wire(&self) -> Value {
+        json!({
+            "publisher": self.publisher,
+            "contentHash": self.content_hash,
+            "expiresAt": self.expires_at,
+            "signature": self.signature,
+        })
+    }
+}
+
+/// The EIP-712 attestation, as the bridge verifies it, with the publisher's fields open.
+fn attestation_template(config: &Config, content_hash: &str) -> Value {
+    let chain_id: u64 = config
+        .network
+        .strip_prefix("eip155:")
+        .and_then(|chain| chain.parse().ok())
+        .unwrap_or_default();
+    json!({
+        "header": "X-SplitFill-Attestation",
+        "encoding": "base64 of JSON {publisher, contentHash, expiresAt, signature}",
+        "max_validity_seconds": MAX_ATTESTATION_SECONDS,
+        "typed_data": {
+            "domain": {"name": DOMAIN_NAME, "version": "1", "chainId": chain_id},
+            "types": {"Publish": [
+                {"name": "statement", "type": "string"},
+                {"name": "contentHash", "type": "bytes32"},
+                {"name": "publisher", "type": "address"},
+                {"name": "expiresAt", "type": "uint256"},
+            ]},
+            "primaryType": "Publish",
+            "message": {
+                "statement": STATEMENT,
+                "contentHash": content_hash,
+                "publisher": null,
+                "expiresAt": null,
+            },
+        },
+    })
+}
+
+#[derive(Debug)]
+struct Document {
+    id: String,
+    content_hash: String,
+    model: String,
+    text: String,
+    source: Option<String>,
+}
+
+impl Document {
+    fn from_request(request: PublishRequest, models: &[String]) -> Result<Self, ApiError> {
+        // Same canonical form as the SDK and market_operator.py: trim outer whitespace.
+        let text = request.document.trim();
+        if text.is_empty() || text.len() > MAX_DOCUMENT_BYTES {
+            return Err(bad_request(
+                "document must be 1 to 16384 bytes of pasted text after trimming",
+            ));
+        }
+        if !models.contains(&request.model) {
+            return Err(bad_request(
+                "model is not on this gateway's publish allowlist",
+            ));
+        }
+        let id = hash_pool_id(&request.model, text).map_err(catalog_error)?;
+        Ok(Self {
+            id: format!("0x{}", hex::encode(id)),
+            content_hash: format!("0x{}", digest(text.as_bytes())),
+            model: request.model,
+            text: text.to_owned(),
+            source: clean_source(request.source)?,
+        })
+    }
+}
+
+fn fee_terms(
+    config: &Config,
+    publishing: &Publishing,
+    document: &Document,
+    deadline: u64,
+) -> Result<Value, ApiError> {
+    let scope = format!(
+        "splitfill-publish:{}:{}:{deadline}",
+        document.id, publishing.fee
+    );
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(config.salt_secret.as_bytes()).map_err(|_| pending())?;
+    mac.update(scope.as_bytes());
+    let tag = hex::encode(mac.finalize().into_bytes());
+    Ok(json!({
+        "scheme": "exact",
+        "network": config.network,
+        "amount": publishing.fee.to_string(),
+        "asset": config.asset,
+        "payTo": config.pay_to,
+        "maxTimeoutSeconds": QUOTE_TIMEOUT_SECONDS,
+        "extra": {
+            "name": config.token_name,
+            "version": config.token_version,
+            "assetTransferMethod": "eip3009",
+            "splitfill": {
+                "kind": "publish",
+                "poolId": document.id,
+                "contentHash": document.content_hash,
+                "model": document.model,
+                "noncePrefix": format!("0x{}", &tag[..32]),
+                "quoteExpiresAt": deadline,
+            },
+        },
+    }))
+}
+
+fn reply(status: StatusCode, body: Value) -> Response {
+    let mut response = (status, Json(body)).into_response();
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn existing(market: &Market, id: &str) -> Result<Option<Response>, ApiError> {
+    let Ok(app) = market.select(id, None).await else {
+        return Ok(None);
+    };
+    let next = app.ledger.lock().await.readers()? + 1;
+    let pool = &app.config.pool;
+    Ok(Some(reply(
+        StatusCode::OK,
+        exists_body(
+            id,
+            &pool.content_hash,
+            &pool.model,
+            pool.epoch,
+            next,
+            pool.cost,
+        )?,
+    )))
+}
+
+/// A duplicate document pays no fee: the answer points at the existing pool and its price.
+fn exists_body(
+    id: &str,
+    content_hash: &str,
+    model: &str,
+    epoch: u64,
+    next: u64,
+    cost: u128,
+) -> Result<Value, ApiError> {
+    let price = pricing::payment(cost, next)?;
+    Ok(json!({
+        "status": "exists",
+        "pool_id": id,
+        "content_hash": content_hash,
+        "model": model,
+        "epoch": epoch,
+        "next_reader": next,
+        "prefix_price": price.to_string(),
+        "next": format!(
+            "This pool already exists, so there is no publish fee. Buy a read at POST \
+             /v1/chat/completions with X-SplitFill-Pool: {id}. You would be reader {next}."
+        ),
+    }))
+}
+
+fn rejected(status: StatusCode, message: &str, detail: Option<&str>) -> Response {
+    reply(status, json!({"error": message, "detail": detail}))
+}
+
+pub(super) async fn create(
+    State(market): State<Arc<Market>>,
+    headers: HeaderMap,
+    Json(request): Json<PublishRequest>,
+) -> Result<Response, ApiError> {
+    let publishing = market.publishing.as_ref().ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "publishing is turned off on this gateway",
+    ))?;
+    let config = &market.template;
+    let document = Document::from_request(request, &publishing.models)?;
+    if publishing.blocked(&document.content_hash)? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this document is blocked on this gateway",
+        ));
+    }
+    if !headers.contains_key("payment-signature")
+        && let Some(response) = existing(&market, &document.id).await?
+    {
+        return Ok(response);
+    }
+    // Serialize publishes. Checks below stay true until this request finishes.
+    let mut store = publishing.store.lock().await;
+    if let Some(response) = replay(&store, config, publishing, &headers, &document.id)? {
+        return Ok(response);
+    }
+    if let Some(response) = existing(&market, &document.id).await? {
+        return Ok(response);
+    }
+    let now = unix_time()?;
+    let attestation = Attestation::parse(&headers, &document.content_hash, now)?;
+    let published = market.catalog.read().await.publishers.len();
+    let in_flight: usize = store.query_row(
+        "SELECT COUNT(*) FROM publications WHERE status = 'pending'",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if !headers.contains_key("payment-signature") {
+        check_capacity(published, in_flight, publishing.max)?;
+        let deadline = now.saturating_add(QUOTE_TIMEOUT_SECONDS);
+        let terms = fee_terms(config, publishing, &document, deadline)?;
+        let payment = json!({
+            "x402Version": 2,
+            "error": "PAYMENT-SIGNATURE required with current terms",
+            "resource": {
+                "url": publishing.pools_url(),
+                "description": "SplitFill publish fee",
+                "mimeType": "application/json",
+            },
+            "accepts": [terms],
+        });
+        let mut response = reply(
+            StatusCode::PAYMENT_REQUIRED,
+            json!({
+                "status": "payment_required",
+                "pool_id": document.id,
+                "content_hash": document.content_hash,
+                "model": document.model,
+                "publish_fee": publishing.fee.to_string(),
+                "first_read_price": config.pool.cost.to_string(),
+                "quote_expires_at": deadline,
+                "attestation": attestation_template(config, &document.content_hash),
+                "limits": {
+                    "published_pools": published,
+                    "max_published_pools": publishing.max,
+                    "seconds_between_publishes_per_wallet": publishing.interval,
+                    "max_document_bytes": MAX_DOCUMENT_BYTES,
+                    "models": publishing.models,
+                },
+                "notice": NOTICE,
+                "next": "Sign the attestation, sign the fee authorization, and send both with \
+                         the same body. Then buy your own read as reader 1 at the full prefill \
+                         price.",
+            }),
+        );
+        response
+            .headers_mut()
+            .insert("payment-required", encode(&payment)?);
+        return Ok(response);
+    }
+
+    let payment = Authorization::parse(&headers)?;
+    let attestation = check_publisher(attestation, &payment.payer)?;
+    let retained: Option<(String, String, String)> = store
+        .query_row(
+            "SELECT proof, status, pool_id FROM publications WHERE key = ?1",
+            params![payment.key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    match retained {
+        Some((proof, _, pool)) if proof != payment.proof || pool != document.id => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "payment already bound to another publish request",
+            ));
+        }
+        Some((_, status, _)) if status == "failed" => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "this fee authorization was rejected; request a new quote",
+            ));
+        }
+        // A retry after a lost response resumes the retained publish.
+        Some(_) => {}
+        None => {
+            let offered =
+                payment.payload["accepted"]["extra"]["splitfill"]["quoteExpiresAt"].as_u64();
+            let deadline = offered
+                .filter(|&expiry| now < expiry && expiry <= now + QUOTE_TIMEOUT_SECONDS)
+                .ok_or(ApiError(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "the publish quote expired; request a new one",
+                ))?;
+            let terms = fee_terms(config, publishing, &document, deadline)?;
+            check_fee(&payment, &terms, publishing.fee, &config.pay_to)?;
+            check_rate(&store, &payment.payer, now, publishing.interval)?;
+            check_capacity(published, in_flight, publishing.max)?;
+            let job = Job {
+                key: payment.key.clone(),
+                payer: payment.payer.clone(),
+                bridge: json!({
+                    "x402Version": 2,
+                    "paymentPayload": payment.payload,
+                    "paymentRequirements": payment.payload["accepted"],
+                    "attestation": attestation.wire(),
+                    "uri": format!("{}/{}/document", publishing.pools_url(), document.id),
+                }),
+                model: document.model.clone(),
+                document: document.text.clone(),
+                source: document.source.clone(),
+                name: verified_name(&headers, publishing, config, &payment.payer).await,
+                created_at: now,
+                result: None,
+            };
+            store.execute(
+                "INSERT INTO publications(key, proof, payer, pool_id, created_at, status, job)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+                params![
+                    payment.key,
+                    payment.proof,
+                    payment.payer,
+                    document.id,
+                    now as i64,
+                    serde_json::to_string(&job).map_err(catalog_error)?
+                ],
+            )?;
+        }
+    }
+
+    let job = pending_job(&store, &payment.key)?.ok_or(ApiError(
+        StatusCode::CONFLICT,
+        "this fee authorization already published a pool",
+    ))?;
+    match attempt(&market, publishing, &mut store, &job).await? {
+        Outcome::Rejected(response) => Ok(response),
+        Outcome::Pending => {
+            drop(store);
+            resume_later(market.clone(), job.key);
+            Ok(reply(
+                StatusCode::ACCEPTED,
+                json!({
+                    "status": "confirming",
+                    "pool_id": document.id,
+                    "next": format!(
+                        "The fee or the registration is still confirming. The gateway finishes \
+                         this publish on its own. Check GET /v1/pools/{} in a few seconds, or \
+                         send the same signed request again. Do not sign a new fee.",
+                        document.id
+                    ),
+                }),
+            ))
+        }
+        Outcome::Published { details, outcome } => {
+            drop(store);
+            published_response(
+                config,
+                publishing,
+                &payment.payer,
+                &document.id,
+                &details,
+                &outcome,
+            )
+        }
+    }
+}
+
+/// 201 for a publish this fee paid for. A resent request gets the same answer.
+fn published_response(
+    config: &Config,
+    publishing: &Publishing,
+    payer: &str,
+    id: &str,
+    details: &Value,
+    outcome: &Value,
+) -> Result<Response, ApiError> {
+    let fee_transaction = outcome["transaction"].clone();
+    let settlement = json!({
+        "success": true,
+        "network": config.network,
+        "transaction": fee_transaction,
+        "payer": payer,
+        "amount": publishing.fee.to_string(),
+    });
+    let mut response = reply(
+        StatusCode::CREATED,
+        json!({
+            "status": "published",
+            "pool": details,
+            "transactions": {
+                "fee": fee_transaction,
+                "register": outcome["registerTransaction"],
+                "epoch": outcome["epochTransaction"],
+            },
+            "notice": NOTICE,
+            "next": format!(
+                "Buy your own read now at POST /v1/chat/completions with X-SplitFill-Pool: {id}. \
+                 You are reader 1 and pay the full prefill price. Later readers pay less, and \
+                 part of what they pay comes back to you as a rebate."
+            ),
+        }),
+    );
+    response
+        .headers_mut()
+        .insert("payment-response", encode(&settlement)?);
+    Ok(response)
+}
+
+/// The answer already given to this exact signed fee, if it published this pool.
+fn replay(
+    store: &Connection,
+    config: &Config,
+    publishing: &Publishing,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<Option<Response>, ApiError> {
+    let Ok(payment) = Authorization::parse(headers) else {
+        return Ok(None);
+    };
+    let row: Option<(String, String, String, String)> = store
+        .query_row(
+            "SELECT proof, status, pool_id, job FROM publications WHERE key = ?1",
+            params![payment.key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((proof, status, pool, job)) = row else {
+        return Ok(None);
+    };
+    if proof != payment.proof || status != "published" || pool != id {
+        return Ok(None);
+    }
+    let job: Job = serde_json::from_str(&job).map_err(catalog_error)?;
+    let Some(result) = job.result else {
+        return Ok(None);
+    };
+    published_response(
+        config,
+        publishing,
+        &job.payer,
+        id,
+        &result["details"],
+        &result["outcome"],
+    )
+    .map(Some)
+}
+
+/// Everything needed to finish a paid publish without the client, kept until it ends.
+#[derive(Deserialize, serde::Serialize)]
+struct Job {
+    key: String,
+    payer: String,
+    bridge: Value,
+    model: String,
+    document: String,
+    source: Option<String>,
+    name: Option<String>,
+    created_at: u64,
+    /// The pool and transactions, once published, so a resent request gets the same 201.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+}
+
+enum Outcome {
+    Published { details: Value, outcome: Value },
+    Pending,
+    Rejected(Response),
+}
+
+fn pending_job(store: &Connection, key: &str) -> Result<Option<Job>, ApiError> {
+    let job: Option<String> = store
+        .query_row(
+            "SELECT job FROM publications WHERE key = ?1 AND status = 'pending'",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    job.map(|job| serde_json::from_str(&job).map_err(catalog_error))
+        .transpose()
+}
+
+/// One call to the bridge. Safe to repeat: the bridge resumes from its journal.
+async fn attempt(
+    market: &Market,
+    publishing: &Publishing,
+    store: &mut Connection,
+    job: &Job,
+) -> Result<Outcome, ApiError> {
+    let config = &market.template;
+    let Ok(response) = publishing
+        .client
+        .post(format!("{}publish", config.facilitator))
+        .json(&job.bridge)
+        .send()
+        .await
+    else {
+        return Ok(Outcome::Pending);
+    };
+    let status = response.status();
+    let Ok(outcome) = response.json::<Value>().await else {
+        return Ok(Outcome::Pending);
+    };
+    if status == reqwest::StatusCode::BAD_REQUEST {
+        fail(store, &job.key)?;
+        return Ok(Outcome::Rejected(rejected(
+            StatusCode::BAD_REQUEST,
+            "the publish request was rejected before any fee or gas was spent",
+            outcome["error"].as_str(),
+        )));
+    }
+    if !status.is_success() {
+        return Ok(Outcome::Pending);
+    }
+    match outcome["settlementStatus"].as_str() {
+        Some("rejected") => {
+            fail(store, &job.key)?;
+            return Ok(Outcome::Rejected(rejected(
+                StatusCode::PAYMENT_REQUIRED,
+                "the facilitator rejected the fee payment",
+                None,
+            )));
+        }
+        Some("expired_unpaid") => {
+            fail(store, &job.key)?;
+            return Ok(Outcome::Rejected(rejected(
+                StatusCode::CONFLICT,
+                "the fee authorization expired without a transfer; request a new quote",
+                None,
+            )));
+        }
+        _ => {}
+    }
+    let fee_transaction = outcome["transaction"]
+        .as_str()
+        .filter(|hash| valid_hex(hash, 32));
+    let epoch = outcome["epoch"].as_u64().filter(|&epoch| epoch > 0);
+    let (Some(fee_transaction), Some(epoch)) = (fee_transaction, epoch) else {
+        return Ok(Outcome::Pending);
+    };
+    if outcome["success"] != true
+        || outcome["network"] != config.network
+        || outcome["amount"] != publishing.fee.to_string()
+        || !outcome["payer"]
+            .as_str()
+            .is_some_and(|payer| payer.eq_ignore_ascii_case(&job.payer))
+    {
+        return Ok(Outcome::Pending);
+    }
+    let details = add_listing(
+        market,
+        Listing {
+            model: job.model.clone(),
+            document: job.document.clone(),
+            epoch,
+            publisher: Some(Publisher {
+                address: job.payer.clone(),
+                name: job.name.clone(),
+                source: job.source.clone(),
+                published_at: job.created_at,
+                fee_transaction: fee_transaction.to_owned(),
+            }),
+        },
+    )
+    .await?;
+    let mut finished = serde_json::to_value(job).map_err(catalog_error)?;
+    finished["result"] = json!({"details": details, "outcome": outcome});
+    store.execute(
+        "UPDATE publications SET status = 'published', job = ?2 WHERE key = ?1",
+        params![job.key, finished.to_string()],
+    )?;
+    Ok(Outcome::Published { details, outcome })
+}
+
+fn fail(store: &mut Connection, key: &str) -> Result<(), ApiError> {
+    store.execute(
+        "UPDATE publications SET status = 'failed' WHERE key = ?1",
+        params![key],
+    )?;
+    Ok(())
+}
+
+/// Finish a paid publish in the background, so a client that drops never strands its fee.
+pub(super) fn resume_later(market: Arc<Market>, key: String) {
+    let Some(publishing) = market.publishing.as_ref() else {
+        return;
+    };
+    let started = publishing
+        .resuming
+        .lock()
+        .is_ok_and(|mut active| active.insert(key.clone()));
+    if !started {
+        return;
+    }
+    tokio::spawn(async move {
+        for _ in 0..RESUME_ATTEMPTS {
+            tokio::time::sleep(RESUME_INTERVAL).await;
+            let Some(publishing) = market.publishing.as_ref() else {
+                break;
+            };
+            let mut store = publishing.store.lock().await;
+            let job = match pending_job(&store, &key) {
+                Ok(Some(job)) => job,
+                _ => break,
+            };
+            match attempt(&market, publishing, &mut store, &job).await {
+                Ok(Outcome::Pending) => {}
+                Ok(_) => break,
+                Err(error) => tracing::warn!(error = error.1, "publish still pending"),
+            }
+        }
+        if let Some(publishing) = market.publishing.as_ref()
+            && let Ok(mut active) = publishing.resuming.lock()
+        {
+            active.remove(&key);
+        }
+    });
+}
+
+/// After a restart, pick up every publish that was paid for but not finished.
+pub(super) async fn resume_pending(market: &Arc<Market>) -> Result<(), BoxError> {
+    let Some(publishing) = market.publishing.as_ref() else {
+        return Ok(());
+    };
+    let keys: Vec<String> = {
+        let store = publishing.store.lock().await;
+        let mut query = store.prepare("SELECT key FROM publications WHERE status = 'pending'")?;
+        query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    for key in keys {
+        resume_later(market.clone(), key);
+    }
+    Ok(())
+}
+
+async fn verified_name(
+    headers: &HeaderMap,
+    publishing: &Publishing,
+    config: &Config,
+    payer: &str,
+) -> Option<String> {
+    let claimed = headers
+        .get("x-splitfill-name")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.len() <= 253)?;
+    let account_chain_id = config
+        .network
+        .strip_prefix("eip155:")
+        .and_then(|chain| chain.parse().ok())
+        .unwrap_or_default();
+    publishing
+        .identity
+        .verify(&identity::NameClaim {
+            name: claimed.to_owned(),
+            account: payer.to_owned(),
+            account_chain_id,
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "ENS identity check unavailable");
+            None
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(value: &Value) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-splitfill-attestation",
+            HeaderValue::from_str(&STANDARD.encode(value.to_string())).unwrap(),
+        );
+        headers
+    }
+
+    fn attestation(expires_at: u64) -> Value {
+        json!({
+            "publisher": format!("0x{}", "ab".repeat(20)),
+            "contentHash": format!("0x{}", "cd".repeat(32)),
+            "expiresAt": expires_at,
+            "signature": format!("0x{}", "11".repeat(65)),
+        })
+    }
+
+    #[test]
+    fn attestation_must_name_the_document_and_expire_within_a_year() {
+        let hash = format!("0x{}", "cd".repeat(32));
+        let now = 1_000_000;
+        assert!(
+            Attestation::parse(&HeaderMap::new(), &hash, now)
+                .unwrap()
+                .is_none()
+        );
+        let ok = Attestation::parse(&headers(&attestation(now + 60)), &hash, now).unwrap();
+        assert_eq!(ok.unwrap().expires_at, now + 60);
+        let other = format!("0x{}", "ee".repeat(32));
+        assert!(Attestation::parse(&headers(&attestation(now + 60)), &other, now).is_err());
+        assert!(Attestation::parse(&headers(&attestation(now)), &hash, now).is_err());
+        let too_far = now + MAX_ATTESTATION_SECONDS + 1;
+        assert!(Attestation::parse(&headers(&attestation(too_far)), &hash, now).is_err());
+        let mut short = attestation(now + 60);
+        short["signature"] = json!("0x1234");
+        assert!(Attestation::parse(&headers(&short), &hash, now).is_err());
+    }
+
+    fn request(document: &str, model: &str) -> PublishRequest {
+        PublishRequest {
+            document: document.into(),
+            model: model.into(),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn too_large_and_wrong_model_are_refused() {
+        let models = vec!["splitfill-a".to_owned()];
+        let at_limit = "x".repeat(MAX_DOCUMENT_BYTES);
+        assert!(Document::from_request(request(&at_limit, "splitfill-a"), &models).is_ok());
+        // Outer whitespace does not count, the text itself does.
+        let padded = format!("  {at_limit}\n");
+        assert!(Document::from_request(request(&padded, "splitfill-a"), &models).is_ok());
+        let large = "x".repeat(MAX_DOCUMENT_BYTES + 1);
+        let error = Document::from_request(request(&large, "splitfill-a"), &models).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(Document::from_request(request("   ", "splitfill-a"), &models).is_err());
+        let error = Document::from_request(request("text", "other-model"), &models).unwrap_err();
+        assert_eq!(error.1, "model is not on this gateway's publish allowlist");
+    }
+
+    #[test]
+    fn pool_id_matches_the_operator_tool() {
+        let models = vec!["mock".to_owned()];
+        let document =
+            Document::from_request(request("  public text \n", "mock"), &models).unwrap();
+        let expected = hash_pool_id("mock", "public text").unwrap();
+        assert_eq!(document.id, format!("0x{}", hex::encode(expected)));
+        assert_eq!(document.text, "public text");
+    }
+
+    #[test]
+    fn cap_is_reached_counting_publishes_in_flight() {
+        assert!(check_capacity(0, 1, 2).is_ok());
+        assert_eq!(check_capacity(1, 1, 2).unwrap_err().0, StatusCode::CONFLICT);
+        assert!(check_capacity(2, 0, 2).is_err());
+    }
+
+    #[test]
+    fn one_publish_per_wallet_per_interval() {
+        let store = Connection::open_in_memory().unwrap();
+        init_store(&store).unwrap();
+        let payer = format!("0x{}", "ab".repeat(20));
+        let now = 10_000;
+        assert!(check_rate(&store, &payer, now, 3600).is_ok());
+        let insert = |key: &str, at: u64, status: &str| {
+            store
+                .execute(
+                    "INSERT INTO publications VALUES (?1, 'p', ?2, 'pool', ?3, ?4, '{}')",
+                    params![key, payer, at as i64, status],
+                )
+                .unwrap();
+        };
+        insert("rejected", now - 10, "failed");
+        assert!(check_rate(&store, &payer, now, 3600).is_ok());
+        insert("old", now - 3601, "published");
+        assert!(check_rate(&store, &payer, now, 3600).is_ok());
+        insert("recent", now - 10, "pending");
+        let error = check_rate(&store, &payer, now, 3600).unwrap_err();
+        assert_eq!(error.0, StatusCode::TOO_MANY_REQUESTS);
+        let other = format!("0x{}", "cd".repeat(20));
+        assert!(check_rate(&store, &other, now, 3600).is_ok());
+    }
+
+    #[test]
+    fn duplicate_document_pays_no_fee_and_reads_as_reader_n() {
+        let body = exists_body("0xpool", "0xhash", "splitfill-a", 1, 2, 100_000).unwrap();
+        assert_eq!(body["status"], "exists");
+        assert_eq!(body["next_reader"], 2);
+        assert_eq!(body["prefix_price"], "50000");
+        assert!(body.get("publish_fee").is_none());
+        let third = exists_body("0xpool", "0xhash", "splitfill-a", 1, 3, 100_000).unwrap();
+        assert_eq!(third["prefix_price"], "33334");
+    }
+
+    fn fee_payment(terms: &Value, value: Option<&str>, prefix: &str) -> Authorization {
+        let mut authorization = json!({
+            "from": format!("0x{}", "ab".repeat(20)),
+            "to": format!("0x{}", "22".repeat(20)),
+            "validAfter": "0",
+            "validBefore": "1060",
+            "nonce": format!("{prefix}{}", "00".repeat(16)),
+        });
+        if let Some(value) = value {
+            authorization["value"] = json!(value);
+        }
+        Authorization::from_payload(json!({
+            "x402Version": 2,
+            "accepted": terms,
+            "payload": {"signature": format!("0x{}", "11".repeat(65)), "authorization": authorization},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn fee_missing_or_too_small_is_refused() {
+        let prefix = format!("0x{}", "ee".repeat(16));
+        let pay_to = format!("0x{}", "22".repeat(20));
+        let terms = json!({
+            "amount": "10000",
+            "payTo": pay_to,
+            "extra": {"splitfill": {"kind": "publish", "noncePrefix": prefix, "quoteExpiresAt": 1060}},
+        });
+        assert!(
+            check_fee(
+                &fee_payment(&terms, Some("10000"), &prefix),
+                &terms,
+                10_000,
+                &pay_to
+            )
+            .is_ok()
+        );
+        let small = check_fee(
+            &fee_payment(&terms, Some("9999"), &prefix),
+            &terms,
+            10_000,
+            &pay_to,
+        );
+        assert_eq!(small.unwrap_err().0, StatusCode::PAYMENT_REQUIRED);
+        assert!(check_fee(&fee_payment(&terms, None, &prefix), &terms, 10_000, &pay_to).is_err());
+        let other_prefix = format!("0x{}", "dd".repeat(16));
+        assert!(
+            check_fee(
+                &fee_payment(&terms, Some("10000"), &other_prefix),
+                &terms,
+                10_000,
+                &pay_to
+            )
+            .is_err()
+        );
+        let mut cheaper = terms.clone();
+        cheaper["amount"] = json!("1");
+        // Terms the client edited no longer match the quote.
+        assert!(
+            check_fee(
+                &fee_payment(&cheaper, Some("10000"), &prefix),
+                &terms,
+                10_000,
+                &pay_to
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn attestation_from_another_wallet_or_none_is_refused() {
+        let hash = format!("0x{}", "cd".repeat(32));
+        let signed = || Attestation::parse(&headers(&attestation(2_000)), &hash, 1_000).unwrap();
+        let payer = format!("0x{}", "AB".repeat(20));
+        assert!(check_publisher(signed(), &payer).is_ok());
+        let other = format!("0x{}", "99".repeat(20));
+        assert_eq!(
+            check_publisher(signed(), &other).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(check_publisher(None, &payer).is_err());
+    }
+
+    #[test]
+    fn source_is_a_short_single_line_label() {
+        assert_eq!(clean_source(None).unwrap(), None);
+        assert_eq!(clean_source(Some("  ".into())).unwrap(), None);
+        assert_eq!(
+            clean_source(Some(" https://example.org/a ".into())).unwrap(),
+            Some("https://example.org/a".into())
+        );
+        assert!(clean_source(Some("line\nbreak".into())).is_err());
+        assert!(clean_source(Some("x".repeat(MAX_SOURCE_BYTES + 1))).is_err());
+    }
+
+    #[test]
+    fn blocklist_ignores_comments_and_case() {
+        let hash = format!("0x{}", "AB".repeat(32));
+        let text = format!("# taken down\n\n  {}  \n", hash.to_lowercase());
+        assert!(blocklist_contains(&text, &hash));
+        assert!(!blocklist_contains("# only a comment\n", &hash));
+    }
+
+    #[test]
+    fn label_says_unreviewed_and_prefers_a_verified_name() {
+        let mut publisher = Publisher {
+            address: format!("0x{}", "ab".repeat(20)),
+            name: None,
+            source: None,
+            published_at: 1,
+            fee_transaction: format!("0x{}", "00".repeat(32)),
+        };
+        let label = publisher.public();
+        assert_eq!(label["reviewed"], false);
+        assert_eq!(
+            label["label"],
+            format!("published by {}, unreviewed", publisher.address)
+        );
+        publisher.name = Some("reader-1.splitfill.eth".into());
+        assert_eq!(
+            publisher.public()["label"],
+            "published by reader-1.splitfill.eth, unreviewed"
+        );
+    }
+}

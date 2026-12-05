@@ -21,6 +21,7 @@ from facilitated_demo import provider, serve
 from local_chain import COST, ROOT, LocalChain, port, stop, wait_http
 from serving.facilitated_settlement import Settings, Settlement
 
+PUBLISH_FEE = 10_000
 # Real public documents. Sources and licences: fixtures/docs/README.md.
 DOCUMENTS = (
     "eip-3009",
@@ -86,7 +87,15 @@ def main() -> None:
         provider_url = serve(stack, provider(chain, [], inject_failures=False))
         bridge = Settlement(
             Settings(
-                chain.rpc, provider_url, 31337, chain.token, chain.vault, None, COST
+                chain.rpc,
+                provider_url,
+                31337,
+                chain.token,
+                chain.vault,
+                None,
+                COST,
+                None,
+                PUBLISH_FEE,
             ),
             operator,
             state / "settlement.sqlite3",
@@ -118,6 +127,11 @@ def main() -> None:
             "SPLITFILL_FACILITATOR_URL": facilitator,
             "VLLM_URL": upstream_url,
             "SPLITFILL_DISCOVERY_DELAY_SECONDS": "0",
+            # Any wallet can publish a public document for the fee (POST /v1/pools).
+            "SPLITFILL_PUBLISH_ENABLED": "true",
+            "SPLITFILL_PUBLISH_FEE": str(PUBLISH_FEE),
+            "SPLITFILL_PUBLISH_MODELS": model,
+            "SPLITFILL_PUBLISH_BLOCKLIST": str(state / "publish-blocklist.txt"),
         }
         for name in ("VLLM_KV_EVENTS", "SPLITFILL_RENT_INITIAL_BALANCE"):
             env.pop(name, None)

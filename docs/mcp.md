@@ -1,6 +1,6 @@
 # MCP server
 
-`agents/splitfill_mcp.py` lets any MCP host find a SplitFill gateway by ENS name, list its pools, quote a read, and buy one. It is plain JSON-RPC 2.0 with no extra dependency.
+`agents/splitfill_mcp.py` lets any MCP host find a SplitFill gateway by ENS name, list its pools, look up a document, quote a read, and buy one. It is plain JSON-RPC 2.0 with no extra dependency.
 
 ## Tools
 
@@ -8,10 +8,12 @@
 |---|---|---|
 | `find_gateway(name)` | no | Reads `agent-endpoint`, the address record, `payment-preference` and `agent-context` from the name. |
 | `list_pools(gateway, model?)` | no | Lists pools. Reader counts are bucketed. |
+| `find_pool(gateway, document, model?)` | no | Hashes the text locally and returns its pool, or null. Nothing is signed. |
 | `quote(gateway, pool_id, model, question)` | no | Returns the n-th reader price. Nothing is signed. |
 | `buy(gateway, pool_id, model, question, max_amount, agent_name?)` | yes | Pays one read. Absent unless buying is configured. |
+| `read_or_create(gateway, document, model, question, max_amount, source?)` | yes | Looks the text up. If it has no pool, pays the publish fee, signs that the text is public, and reads first at the full price. Absent unless buying is configured. |
 
-`buy` accepts only an ENS name. The SDK then pays only an option whose `payTo` equals the address the name resolves to, so a gateway that quotes another address is refused before anything is signed. `max_amount` is required on every call, and `SPLITFILL_MCP_SESSION_CAP` bounds the total.
+`buy` accepts only an ENS name. The SDK then pays only an option whose `payTo` equals the address the name resolves to, so a gateway that quotes another address is refused before anything is signed. `max_amount` is required on every call, and `SPLITFILL_MCP_SESSION_CAP` bounds the total. `read_or_create` follows the same rules, and its `max_amount` covers the fee and the read together. If the fee is paid but the read is then refused, the tool reports the published pool and counts the fee against the cap.
 
 ## Run it
 
@@ -24,7 +26,7 @@ SPLITFILL_MCP_SESSION_CAP=100000 \
 python agents/splitfill_mcp.py
 ```
 
-Public, read only: `https://www.splitfill.xyz/mcp` (POST JSON-RPC). It sets no keystore, so it has no `buy` tool. `SPLITFILL_MCP_ALLOWED_GATEWAYS` limits the hosts it will contact, so it cannot be used as a proxy to loopback or other hosts.
+Public, read only: `https://www.splitfill.xyz/mcp` (POST JSON-RPC). It sets no keystore, so it has no `buy` or `read_or_create` tool. No public tool spends money. `SPLITFILL_MCP_ALLOWED_GATEWAYS` limits the hosts it will contact, so it cannot be used as a proxy to loopback or other hosts.
 
 ## Publish it in ENS
 

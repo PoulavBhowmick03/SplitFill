@@ -31,7 +31,6 @@ test("openapi.json covers every implemented endpoint in AGENTS.md", () => {
 
 test("openapi.json does not advertise endpoints that are only planned", () => {
   assert.equal(openapi.paths["/metrics"], undefined);
-  assert.equal(openapi.paths["/v1/pools"].post, undefined);
 });
 
 test("every operation has a summary and at least one response", () => {

@@ -5,8 +5,8 @@ Two transports, one tool set, no extra dependency (plain JSON-RPC 2.0):
   python agents/splitfill_mcp.py            stdio, for a local agent host
   python agents/splitfill_mcp.py --http 18105   POST /mcp on loopback, for a proxy
 
-Read-only tools (find_gateway, list_pools, quote) never touch a key. The buy tool
-exists only when SPLITFILL_BUYER_KEYSTORE, SPLITFILL_BUYER_PASSWORD_FILE and
+Read-only tools (find_gateway, list_pools, find_pool, quote) never touch a key.
+The buy and read_or_create tools exist only when SPLITFILL_BUYER_KEYSTORE, SPLITFILL_BUYER_PASSWORD_FILE and
 SPLITFILL_MCP_SESSION_CAP (USDC base units) are all set. It refuses any gateway
 that is not an ENS name, so the payTo check always applies, and it never spends
 more than the per-call max_amount or what is left of the session cap. The public
@@ -26,7 +26,9 @@ from typing import Any, Callable
 import httpx
 from eth_account import Account
 from splitfill import Client, PendingOperation, ReadRequest, SettlementUnknown
+from splitfill import ReadAfterPublishFailed, canonical_document
 from splitfill.client import ProtocolError
+from splitfill.publish import content_hash
 from splitfill.identity import (
     UNIVERSAL_RESOLVER_ADDRESS,
     EnsResolver,
@@ -134,6 +136,19 @@ class Server:
                 },
             },
             {
+                "name": "find_pool",
+                "description": "Check whether a gateway already has a pool for this public text. Hashes the text locally and looks it up. Nothing is signed or paid.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "gateway": gateway,
+                        "document": {"type": "string"},
+                        "model": {"type": "string"},
+                    },
+                    "required": ["gateway", "document"],
+                },
+            },
+            {
                 "name": "quote",
                 "description": "Ask a gateway what a read costs now. Nothing is signed or paid. Returns the n-th reader price and the standalone prefix price.",
                 "inputSchema": {
@@ -179,16 +194,52 @@ class Server:
                     },
                 }
             )
+            listed.append(
+                {
+                    "name": "read_or_create",
+                    "description": "Ask one question about public text. If the gateway has no pool for it, pay the publish fee, sign that the text is public, and read first at the full price. The gateway must be an ENS name. Spends at most max_amount USDC base units in total, fee included, and never more than the session cap.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "gateway": {
+                                "type": "string",
+                                "description": "An ENS name.",
+                            },
+                            "document": {
+                                "type": "string",
+                                "description": "Public text only, at most 16 KB. Never private or paywalled content.",
+                            },
+                            "model": {"type": "string"},
+                            "question": {"type": "string"},
+                            "max_amount": {"type": "integer", "minimum": 1},
+                            "source": {
+                                "type": "string",
+                                "description": "Optional one-line note on where the text comes from.",
+                            },
+                        },
+                        "required": [
+                            "gateway",
+                            "document",
+                            "model",
+                            "question",
+                            "max_amount",
+                        ],
+                    },
+                }
+            )
         return listed
 
     def call(self, name: str, arguments: dict) -> dict:
         handlers = {
             "find_gateway": self._find_gateway,
             "list_pools": self._list_pools,
+            "find_pool": self._find_pool,
             "quote": self._quote,
             "buy": self._buy,
+            "read_or_create": self._read_or_create,
         }
-        if name not in handlers or (name == "buy" and not self.can_buy):
+        spends = name in ("buy", "read_or_create")
+        if name not in handlers or (spends and not self.can_buy):
             raise ToolError(f"unknown tool: {name}")
         return handlers[name](arguments)
 
@@ -209,6 +260,19 @@ class Server:
             pools = client.pools(model=args.get("model"))
         return {"pools": [pool.model_dump() for pool in pools]}
 
+    def _find_pool(self, args: dict) -> dict:
+        document = _text(args, "document")
+        model = args.get("model") if isinstance(args.get("model"), str) else None
+        with self._client_factory(self.gateway_url(_text(args, "gateway"))) as client:
+            pool = client.find_pool(document, model=model)
+        return {
+            "content_hash": content_hash(canonical_document(document)),
+            "pool": pool.model_dump() if pool else None,
+            "next": "Buy a read of this pool."
+            if pool
+            else "No pool yet. Publishing it costs a fee, then you read first at the full price.",
+        }
+
     def _quote(self, args: dict) -> dict:
         request = ReadRequest(
             pool_id=_text(args, "pool_id"),
@@ -225,10 +289,19 @@ class Server:
         return {"offer": quote.comparison, "accepts": options}
 
     def _buy(self, args: dict) -> dict:
+        return self._spend(args, self._pay)
+
+    def _read_or_create(self, args: dict) -> dict:
+        return self._spend(args, self._publish_and_read)
+
+    def _spend(
+        self, args: dict, pay: Callable[[str, dict, int], tuple[dict, int]]
+    ) -> dict:
+        """Reserve max_amount against the session cap, pay, release what was not spent."""
         name = _text(args, "gateway")
         if not looks_like_name(name):
             raise ToolError(
-                "buy only accepts an ENS name, so the payTo check can apply"
+                "spending tools only accept an ENS name, so the payTo check can apply"
             )
         max_amount = args.get("max_amount")
         if (
@@ -246,7 +319,7 @@ class Server:
             self._spent += max_amount  # reserve first, release the unused part below
         spent = max_amount  # if the outcome is unknown, keep the reservation
         try:
-            result, spent = self._pay(name, args, max_amount)
+            result, spent = pay(name, args, max_amount)
         except Refused:
             spent = 0
             raise
@@ -256,24 +329,74 @@ class Server:
         result["session_cap_left"] = cap - self._spent
         return result
 
-    def _pay(self, name: str, args: dict, max_amount: int) -> tuple[dict, int]:
-        record = self.resolve(name)
-        policy = policy_for(
+    def _policy(self, record: Any, max_amount: int) -> Any:
+        return policy_for(
             record,
             chain_id=int(self.env.get("SPLITFILL_CHAIN_ID", "84532")),
             asset=self.env.get("SPLITFILL_USDC", BASE_SEPOLIA_USDC),
             max_amount=max_amount,
         )
+
+    def _key(self) -> bytes:
+        return Account.decrypt(
+            Path(self.env["SPLITFILL_BUYER_KEYSTORE"]).read_text(),
+            Path(self.env["SPLITFILL_BUYER_PASSWORD_FILE"]).read_text().splitlines()[0],
+        )
+
+    def _publish_and_read(
+        self, name: str, args: dict, max_amount: int
+    ) -> tuple[dict, int]:
+        record = self.resolve(name)
+        policy = self._policy(record, max_amount)
+        document = _text(args, "document")
+        model = _text(args, "model")
+        question = _text(args, "question")
+        source = args.get("source") if isinstance(args.get("source"), str) else None
+        key = self._key()
+        self.check_host(record.endpoint)
+        with self._client_factory(record.endpoint) as client:
+            try:
+                result = client.read_or_create(
+                    document,
+                    model,
+                    question,
+                    policy,
+                    key,
+                    source=source,
+                    max_tokens=16,
+                    wait_seconds=BUY_WAIT_SECONDS,
+                )
+            except ReadAfterPublishFailed as error:
+                # The fee moved. Count it against the cap and say what happened.
+                fee = error.publication.fee_signed
+                return {
+                    "pool_id": error.publication.pool_id,
+                    "published": True,
+                    "publish_fee": fee,
+                    "read_paid": 0,
+                    "spent": fee,
+                    "answer": None,
+                    "error": _safe(error),
+                }, fee
+            except ProtocolError as error:
+                # Either nothing was signed, or the gateway refused the signed fee
+                # before settlement, so no money moved.
+                raise Refused(f"refused to pay: {error}") from error
+            except SettlementUnknown as error:
+                raise ToolError(f"{error}; the money may still be taken") from error
+        result["receipt"] = result["receipt"].model_dump()
+        return result, result["spent"]
+
+    def _pay(self, name: str, args: dict, max_amount: int) -> tuple[dict, int]:
+        record = self.resolve(name)
+        policy = self._policy(record, max_amount)
         request = ReadRequest(
             pool_id=_text(args, "pool_id"),
             model=_text(args, "model"),
             question=_text(args, "question"),
             max_tokens=16,
         )
-        key = Account.decrypt(
-            Path(self.env["SPLITFILL_BUYER_KEYSTORE"]).read_text(),
-            Path(self.env["SPLITFILL_BUYER_PASSWORD_FILE"]).read_text().splitlines()[0],
-        )
+        key = self._key()
         self.check_host(record.endpoint)
         with self._client_factory(record.endpoint) as client:
             quote = client.quote(request)
@@ -335,7 +458,7 @@ class Server:
                     else SUPPORTED_VERSIONS[0],
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "splitfill", "version": "0.1.0"},
-                    "instructions": "Resolve a SplitFill gateway by ENS name, list its pools, quote a read, and buy one when buying is enabled.",
+                    "instructions": "Resolve a SplitFill gateway by ENS name, list its pools, look up a document, quote a read, and buy one when buying is enabled.",
                 },
             )
         if method == "ping":

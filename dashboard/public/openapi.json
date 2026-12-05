@@ -261,6 +261,101 @@
             }
           }
         }
+      },
+      "post": {
+        "summary": "Publish a public document you want to ask about",
+        "description": "Market mode, only when the gateway sets SPLITFILL_PUBLISH_ENABLED=true. Send pasted text, never a URL: the gateway fetches nothing. If the pool exists the answer is 200 with your price as the next reader. Otherwise the gateway answers 402 with an exact x402 publish fee in PAYMENT-REQUIRED and an EIP-712 attestation to sign. Send the same body again with PAYMENT-SIGNATURE and X-SplitFill-Attestation (base64 JSON {publisher, contentHash, expiresAt, signature}). The bridge checks the signature before any fee or gas, settles the fee to payTo, registers the pool and starts epoch 1. Then buy your own read as reader 1. The fee is not part of the vault or the rebate math. Nothing checks that the text is public, so the pool is labelled unreviewed.",
+        "operationId": "publishDocument",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "document",
+                  "model"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "document": {
+                    "type": "string",
+                    "maxLength": 16384,
+                    "description": "At most 16384 bytes after trimming outer whitespace."
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "Must be on the gateway's publish allowlist."
+                  },
+                  "source": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 200,
+                    "description": "Unverified label, shown as given."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "PAYMENT-SIGNATURE",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-SplitFill-Attestation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-SplitFill-Name",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional ENS name to show in the label if the verifier confirms it."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pool exists. No fee. The body names your reader index and price."
+          },
+          "201": {
+            "description": "Published. PAYMENT-RESPONSE carries the fee transfer. The body has the pool, the registration transactions and the next step."
+          },
+          "202": {
+            "description": "Paid, still confirming. The gateway finishes the publish on its own. Check GET /v1/pools/{id}, or resend the same signed request. Do not sign a new fee."
+          },
+          "400": {
+            "description": "Invalid text, model, source or attestation. Nothing was charged."
+          },
+          "402": {
+            "description": "Publish fee required, or the fee authorization does not match the quote."
+          },
+          "403": {
+            "description": "Publishing is off, or the document is on the blocklist."
+          },
+          "409": {
+            "description": "The gateway holds its maximum of user pools, or the authorization was already used or rejected."
+          },
+          "429": {
+            "description": "This wallet published recently."
+          },
+          "503": {
+            "description": "Settlement outcome unknown. Retry with the same PAYMENT-SIGNATURE."
+          }
+        }
       }
     },
     "/v1/pools/{id}": {
@@ -535,6 +630,47 @@
         ]
       }
     },
+    "/v1/operator/pools/{id}": {
+      "delete": {
+        "summary": "Unpublish a pool (operator only)",
+        "description": "Market mode. Reachable on loopback only, never through the public host. The gateway stops listing and serving the pool. The registry entry and vault stay on chain. With block=true the content hash goes on the publish blocklist.",
+        "operationId": "unpublishPool",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "block",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed."
+          },
+          "401": {
+            "description": "Operator authorization required."
+          },
+          "404": {
+            "description": "Pool not found."
+          }
+        },
+        "security": [
+          {
+            "operator": []
+          }
+        ]
+      }
+    },
     "/v1/operator/status": {
       "get": {
         "summary": "Pending settlements (operator only)",
@@ -576,7 +712,7 @@
     "/mcp": {
       "post": {
         "summary": "Read-only MCP server (JSON-RPC 2.0)",
-        "description": "Tools: find_gateway, list_pools, quote. The buy tool exists only in a local stdio server with a configured keystore. See docs/mcp.md.",
+        "description": "Tools: find_gateway, list_pools, find_pool, quote. The buy and read_or_create tools exist only in a local stdio server with a configured keystore. See docs/mcp.md.",
         "requestBody": {
           "required": true,
           "content": {
@@ -772,6 +908,9 @@
               "integer"
             ],
             "description": "Present when rent is enabled. Delayed."
+          },
+          "published_by": {
+            "$ref": "#/components/schemas/Publisher"
           }
         }
       },
@@ -853,6 +992,49 @@
           },
           "document": {
             "type": "string"
+          },
+          "published_by": {
+            "$ref": "#/components/schemas/Publisher"
+          }
+        }
+      },
+      "Publisher": {
+        "type": "object",
+        "description": "Present only on pools a user published through POST /v1/pools. Nothing reviewed the text: the wallet signed that it is public.",
+        "required": [
+          "address",
+          "published_at",
+          "reviewed",
+          "label"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ENS name the gateway verified for the address at publish time."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A label the publisher supplied. Never fetched or checked."
+          },
+          "published_at": {
+            "type": "integer"
+          },
+          "reviewed": {
+            "type": "boolean",
+            "const": false
+          },
+          "label": {
+            "type": "string",
+            "example": "published by 0xabc…, unreviewed"
           }
         }
       }
