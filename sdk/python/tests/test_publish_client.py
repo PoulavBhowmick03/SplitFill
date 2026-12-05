@@ -44,8 +44,23 @@ class Gateway:
     """A market gateway with publishing on and one optional existing pool."""
 
     def __init__(
-        self, *, exists=False, fee=FEE, pool=POOL, read_pay_to=RECIPIENT, confirming=0
+        self,
+        *,
+        exists=False,
+        fee=FEE,
+        pool=POOL,
+        read_pay_to=RECIPIENT,
+        confirming=0,
+        single=False,
+        cost=COST,
+        race=False,
     ):
+        # single: the gateway offers one payment for publish and read (stage 2).
+        # Without it, it answers 404 like a gateway from before that.
+        self.single = single
+        self.cost = cost
+        # race: someone else publishes the text after our quote, before our payment.
+        self.race = race
         self.readers = 1 if exists else 0
         self.listed = exists
         self.fee = fee
@@ -75,7 +90,9 @@ class Gateway:
             },
         }
 
-    def check_fee(self, proof: str) -> None:
+    def check_fee(
+        self, proof: str, amount: int | None = None, resource: str = "/v1/pools"
+    ) -> None:
         payment = decode(proof)
         authorization = payment["payload"]["authorization"]
         terms = payment["accepted"]
@@ -93,12 +110,13 @@ class Gateway:
             signature=payment["payload"]["signature"],
         )
         assert signer == PAYER
-        assert authorization["value"] == str(self.fee) == terms["amount"]
+        expected = self.fee if amount is None else amount
+        assert authorization["value"] == str(expected) == terms["amount"]
         assert authorization["nonce"].startswith("0x" + "ab" * 16)
-        assert payment["resource"]["url"] == BASE + "/v1/pools"
+        assert payment["resource"]["url"] == BASE + resource
 
-    def check_attestation(self, header: str) -> None:
-        wire = decode(header)
+    def check_attestation(self, header: str | dict) -> None:
+        wire = decode(header) if isinstance(header, str) else header
         assert wire["contentHash"] == HASH and wire["publisher"] == PAYER
         typed = publish_typed_data(31337, HASH, PAYER, wire["expiresAt"])
         assert typed["message"]["statement"] == PUBLISH_STATEMENT
@@ -186,6 +204,10 @@ class Gateway:
                 json={"status": "published", "pool": {"pool_id": POOL}},
                 headers={"PAYMENT-RESPONSE": encoded(receipt)},
             )
+        if path == "/v1/chat/completions" and "publish" in (
+            json.loads(request.content).get("splitfill") or {}
+        ):
+            return self.publish_read(request)
         if path == "/v1/chat/completions":
             assert request.headers["X-SplitFill-Pool"] == POOL
             price = -(-COST // (self.readers + 1))
@@ -219,6 +241,80 @@ class Gateway:
                 headers={"PAYMENT-RESPONSE": encoded(receipt)},
             )
         return httpx.Response(404)
+
+    def publish_read(self, request: httpx.Request) -> httpx.Response:
+        if not self.single:
+            return httpx.Response(404, json={"error": "pool not found"})
+        body = json.loads(request.content)
+        spec = body["splitfill"]["publish"]
+        assert spec["document"] == TEXT and spec["model"] == MODEL == body["model"]
+        assert "X-SplitFill-Pool" not in request.headers
+        signed_request = "PAYMENT-SIGNATURE" in request.headers
+        if self.race and signed_request:
+            self.listed, self.readers = True, 1
+        if self.listed:
+            # An existing pool answers with its normal quote. Nothing is charged.
+            price = -(-COST // (self.readers + 1))
+            challenge = {
+                "x402Version": 2,
+                "resource": {"url": BASE + "/v1/chat/completions"},
+                "accepts": [self.terms(price, {"poolId": POOL, "epoch": 1})],
+            }
+            return httpx.Response(402, headers={"PAYMENT-REQUIRED": encoded(challenge)})
+        total = self.cost + self.fee
+        if not signed_request:
+            challenge = {
+                "x402Version": 2,
+                "resource": {"url": BASE + "/v1/chat/completions"},
+                "accepts": [
+                    self.terms(
+                        total,
+                        {
+                            "kind": "publish_read",
+                            "poolId": self.pool,
+                            "contentHash": HASH,
+                            "model": MODEL,
+                            "index": "1",
+                            "cost": str(COST),
+                            "fee": str(self.fee),
+                        },
+                    )
+                ],
+            }
+            return httpx.Response(
+                402,
+                json={"kind": "publish_read"},
+                headers={"PAYMENT-REQUIRED": encoded(challenge)},
+            )
+        proof = request.headers["PAYMENT-SIGNATURE"]
+        self.check_fee(proof, total, "/v1/chat/completions")
+        self.check_attestation(spec["attestation"])
+        self.fee_proofs.append(proof)
+        if self.confirming:
+            self.confirming -= 1
+            return httpx.Response(202, json={"status": "confirming"})
+        if not self.listed:
+            self.listed, self.readers = True, 1
+        receipt = {
+            "success": True,
+            "network": "eip155:31337",
+            "transaction": TRANSACTION,
+            "payer": PAYER,
+            "amount": str(total),
+        }
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "Four score."}}],
+                "splitfill": {
+                    "pool_id": POOL,
+                    "reader_index": 1,
+                    "prefix_paid": str(COST),
+                    "published": {"transactions": {"payment": TRANSACTION}},
+                },
+            },
+            headers={"PAYMENT-RESPONSE": encoded(receipt)},
+        )
 
 
 def client(gateway: Gateway) -> Client:
@@ -299,6 +395,87 @@ def test_read_or_create_publishes_then_reads_first_at_full_price() -> None:
     assert out["published"] and out["publish_fee"] == FEE
     assert out["read_paid"] == COST and out["spent"] == FEE + COST
     assert out["answer"] == "Four score." and out["splitfill"]["reader_index"] == 1
+    # The gateway did not offer one payment, so the fee and the read were paid apart.
+    assert not out["single_payment"] and len(signed(gateway)) == 2
+
+
+# ----- one payment for publish and read ---------------------------------------
+
+
+def test_one_payment_publishes_and_reads_first_for_cost_plus_fee() -> None:
+    gateway = Gateway(single=True)
+    out = client(gateway).read_or_create(
+        DOCUMENT, MODEL, "Who spoke?", policy(FEE + COST), KEY, source="LoC"
+    )
+    assert out["single_payment"] and out["published"]
+    assert out["publish_fee"] == FEE and out["read_paid"] == COST
+    assert out["spent"] == FEE + COST and out["answer"] == "Four score."
+    assert out["receipt"].amount == str(FEE + COST)
+    assert out["publish_transactions"] == {"payment": TRANSACTION}
+    # One signed request, and nothing went through POST /v1/pools.
+    assert len(signed(gateway)) == 1
+    assert not any(
+        r.url.path == "/v1/pools" and r.method == "POST" for r in gateway.seen
+    )
+    spec = json.loads(signed(gateway)[0].content)["splitfill"]["publish"]
+    assert spec["source"] == "LoC"
+
+
+def test_one_payment_above_max_amount_is_never_signed() -> None:
+    gateway = Gateway(single=True)
+    with pytest.raises(ProtocolError, match="policy"):
+        client(gateway).read_or_create(
+            DOCUMENT, MODEL, "Who spoke?", policy(FEE + COST - 1), KEY
+        )
+    assert signed(gateway) == []
+
+
+def test_one_payment_fee_above_the_ceiling_is_never_signed() -> None:
+    gateway = Gateway(single=True, fee=FEE + 1)
+    with pytest.raises(ProtocolError, match="ceiling"):
+        client(gateway).read_or_create(
+            DOCUMENT, MODEL, "Who spoke?", policy(10 * COST), KEY, max_fee=FEE
+        )
+    assert signed(gateway) == []
+
+
+def test_one_payment_quote_for_another_document_is_never_signed() -> None:
+    gateway = Gateway(single=True, pool="0x" + "77" * 32)
+    with pytest.raises(ProtocolError, match="another document"):
+        client(gateway).read_or_create(
+            DOCUMENT, MODEL, "Who spoke?", policy(10 * COST), KEY
+        )
+    assert signed(gateway) == []
+
+
+def test_one_payment_that_does_not_add_up_is_never_signed() -> None:
+    # The terms ask for more than the cost and fee they name.
+    gateway = Gateway(single=True, cost=COST + 1)
+    with pytest.raises(ProtocolError, match="C \\+ fee"):
+        client(gateway).read_or_create(
+            DOCUMENT, MODEL, "Who spoke?", policy(10 * COST), KEY
+        )
+    assert signed(gateway) == []
+
+
+def test_one_payment_confirming_resends_the_same_signed_request() -> None:
+    gateway = Gateway(single=True, confirming=2)
+    waits: list[float] = []
+    out = client(gateway).read_or_create(
+        DOCUMENT, MODEL, "Who spoke?", policy(FEE + COST), KEY, sleep=waits.append
+    )
+    assert out["spent"] == FEE + COST and len(waits) == 2
+    assert len(set(gateway.fee_proofs)) == 1 and len(gateway.fee_proofs) == 3
+
+
+def test_one_payment_after_someone_else_published_reads_as_reader_two() -> None:
+    gateway = Gateway(single=True, race=True)
+    out = client(gateway).read_or_create(
+        DOCUMENT, MODEL, "Who spoke?", policy(FEE + COST), KEY
+    )
+    # The signed C + fee was refused before charging; the read is the normal one.
+    assert not out["published"] and out["publish_fee"] == 0
+    assert out["read_paid"] == COST // 2 and out["spent"] == COST // 2
 
 
 def test_read_or_create_on_an_existing_pool_reads_at_half_price() -> None:
@@ -407,6 +584,21 @@ def test_mcp_counts_a_paid_fee_when_the_read_is_refused(tmp_path) -> None:
     out = data(call(instance, "read_or_create", ARGS | {"max_amount": FEE + COST}))
     assert out["published"] and out["answer"] is None and out["spent"] == FEE
     assert instance._spent == FEE
+
+
+def test_mcp_read_or_create_uses_one_payment_when_offered(tmp_path) -> None:
+    gateway = Gateway(single=True)
+    instance = server(tmp_path, gateway, cap=200_000)
+    out = data(call(instance, "read_or_create", ARGS | {"max_amount": FEE + COST}))
+    assert out["single_payment"] and out["spent"] == FEE + COST
+    assert out["session_cap_left"] == 200_000 - FEE - COST
+    assert len(signed(gateway)) == 1
+    # max_amount must cover C + fee. Below it nothing is signed and nothing is counted.
+    fresh = Gateway(single=True)
+    other = server(tmp_path, fresh, cap=200_000)
+    over = call(other, "read_or_create", ARGS | {"max_amount": FEE + COST - 1})
+    assert over["isError"] and "refused to pay" in over["content"][0]["text"]
+    assert signed(fresh) == [] and other._spent == 0
 
 
 def test_mcp_refused_fee_releases_the_reservation(tmp_path) -> None:
