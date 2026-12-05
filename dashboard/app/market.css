@@ -294,6 +294,7 @@
 .purchase-pending,
 .purchase-result {
   display: grid;
+  justify-items: stretch;
   gap: 12px;
   padding: 16px 18px;
   border: 1px solid var(--border);
@@ -380,8 +381,8 @@
 
 .market-facts > div {
   display: grid;
-  grid-template-columns: 180px 1fr;
-  gap: 8px 14px;
+  grid-template-columns: minmax(220px, 260px) 1fr;
+  gap: 8px 16px;
   padding: 10px 0;
   border-top: 1px solid var(--line);
 }
@@ -389,6 +390,7 @@
 .market-facts dt {
   color: var(--muted);
   font-size: 13.5px;
+  white-space: nowrap;
 }
 
 .market-facts dd {
@@ -426,5 +428,8 @@
   .market-facts > div {
     grid-template-columns: 1fr;
     gap: 2px;
+  }
+  .market-facts dt {
+    white-space: normal;
   }
 }

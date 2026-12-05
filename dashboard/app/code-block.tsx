@@ -16,9 +16,12 @@ export function CodeBlock({ code, label }: { code: string; label: string }) {
 
   return (
     <div className="codeblock">
-      <button type="button" className="mini copy" onClick={() => void copy()} aria-label={`Copy ${label}`}>
-        Copy
-      </button>
+      <div className="codeblock-head">
+        <span className="codeblock-label">{label}</span>
+        <button type="button" className="mini copy" onClick={() => void copy()} aria-label={`Copy ${label}`}>
+          Copy
+        </button>
+      </div>
       <pre tabIndex={0} aria-label={label}>
         <code>{code}</code>
       </pre>

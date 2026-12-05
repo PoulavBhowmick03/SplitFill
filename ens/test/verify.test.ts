@@ -259,7 +259,7 @@ test("provision builders emit calldata for gateway and ENSIP-28 records", async 
     name: "gateway.splitfill.eth",
     resolver: OWNER.address,
     payTo: OWNER.address,
-    endpoint: "https://split-fill.vercel.app",
+    endpoint: "https://www.splitfill.xyz",
     paymentChainId: 84532,
     paymentAsset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     context: "shared KV cache market",
@@ -442,8 +442,8 @@ test("agent link: record present and registry entry names the same ENS name", as
 });
 
 test("set-endpoint changes one text record and accepts only a plain https origin", () => {
-  const call = buildSetEndpoint("splitfill.eth", OWNER.address, "https://split-fill.vercel.app/");
-  assert.ok(call.label.includes("https://split-fill.vercel.app"));
+  const call = buildSetEndpoint("splitfill.eth", OWNER.address, "https://www.splitfill.xyz/");
+  assert.ok(call.label.includes("https://www.splitfill.xyz"));
   // setText(bytes,string,string) is 0xc7279f88 in the ENSv2 docs.
   assert.equal(call.data.slice(0, 10), "0xc7279f88");
   for (const bad of ["http://x.example", "https://u:p@x.example", "https://x.example/?q=1", "ftp://x"]) {

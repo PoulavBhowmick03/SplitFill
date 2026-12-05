@@ -5,9 +5,34 @@
   "buildCommand": "pnpm build",
   "outputDirectory": "out",
   "rewrites": [
-    { "source": "/v1/pools", "destination": "https://splitfill-market-api.fly.dev/v1/pools" },
-    { "source": "/v1/pools/:path*", "destination": "https://splitfill-market-api.fly.dev/v1/pools/:path*" },
-    { "source": "/v1/fees", "destination": "https://splitfill-market-api.fly.dev/v1/fees" },
-    { "source": "/v1/chat/completions", "destination": "https://splitfill-market-api.fly.dev/v1/chat/completions" }
+    {
+      "source": "/v1/pools",
+      "destination": "https://splitfill-market-api.fly.dev/v1/pools"
+    },
+    {
+      "source": "/v1/pools/:path*",
+      "destination": "https://splitfill-market-api.fly.dev/v1/pools/:path*"
+    },
+    {
+      "source": "/v1/fees",
+      "destination": "https://splitfill-market-api.fly.dev/v1/fees"
+    },
+    {
+      "source": "/v1/chat/completions",
+      "destination": "https://splitfill-market-api.fly.dev/v1/chat/completions"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "split-fill.vercel.app"
+        }
+      ],
+      "destination": "https://www.splitfill.xyz/:path*",
+      "permanent": false
+    }
   ]
 }

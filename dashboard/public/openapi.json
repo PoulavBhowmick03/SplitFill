@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "https://split-fill.vercel.app",
+      "url": "https://www.splitfill.xyz",
       "description": "Public market API. It forwards /v1/pools, /v1/fees and /v1/chat/completions to the Fly gateway, which is not deployed yet. Run the stack locally with `just market-local` until it is."
     }
   ],

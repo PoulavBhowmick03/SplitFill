@@ -373,6 +373,15 @@ th {
   color: var(--accent-strong);
 }
 
+[id] {
+  scroll-margin-top: 88px;
+}
+
+.founder-top span {
+  white-space: nowrap;
+  flex: none;
+}
+
 .notice-actions {
   display: flex;
   flex-wrap: wrap;

@@ -1,6 +1,6 @@
 # SplitFill deployment and recovery
 
-The [Vercel dashboard](https://split-fill.vercel.app) (the old `splitfill-market.vercel.app` name returns 404 and is not ours) forwards the public market API to the `splitfill-market-api` Fly app. The Fly app and its volume exist. With `VLLM_URL` unset the machine runs the simulator, so payments are real and answers are simulated. The dashboard shows the recorded demo while the gateway is unavailable.
+The [Vercel dashboard](https://www.splitfill.xyz) (`splitfill.xyz` redirects to `www`; the old `splitfill-market.vercel.app` name returns 404 and is not ours; `split-fill.vercel.app` redirects here) forwards the public market API to the `splitfill-market-api` Fly app. The Fly app and its volume exist. With `VLLM_URL` unset the machine runs the simulator, so payments are real and answers are simulated. The dashboard shows the recorded demo while the gateway is unavailable.
 
 ## Start the Fly backend
 
@@ -10,7 +10,7 @@ Supply a real vLLM URL that the Fly machine can reach. For cache observation and
 
 | Setting | Value or source |
 |---|---|
-| `SPLITFILL_PUBLIC_URL` | `https://split-fill.vercel.app` |
+| `SPLITFILL_PUBLIC_URL` | `https://www.splitfill.xyz`. It must equal the host clients call, because every quote carries it as the resource URL and the SDK and dashboard refuse a different one. |
 | `SPLITFILL_RPC_URL`, `SPLITFILL_REGISTRY`, `SPLITFILL_VAULT`, `SPLITFILL_PAY_TO` | Base Sepolia deployment and operator |
 | `SPLITFILL_OPERATOR_KEYSTORE_BASE64`, `SPLITFILL_OPERATOR_PASSWORD` | Fly secrets for the encrypted testnet signer and its password |
 | `SPLITFILL_SALT_SECRET`, `SPLITFILL_MARKET_ADMIN_TOKEN` | Separate random values with at least 32 bytes each |
