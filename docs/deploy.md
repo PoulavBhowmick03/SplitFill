@@ -33,7 +33,7 @@ Hosted endpoints need a key, so the gateway sends `Authorization: Bearer $VLLM_A
 4. Check the endpoint with `VLLM_API_KEY=$(cat ~/.splitfill/vllm-api-key) uv run --no-project python bench/hosted_probe.py --url <URL>`. It needs no KV event stream, so it works where `just gpu-smoke` cannot. Then run the market operator workflow with `--model splitfill-a`. The full handoff for whoever deploys it is in [handoff-modal.md](handoff-modal.md).
 5. When the demo is over, `uvx modal app stop splitfill-vllm`.
 
-KV cache events are not exposed on Modal, so leave `VLLM_KV_EVENTS` unset. The ledger stays the source of truth for cache hits, and rent needs the events, so keep rent off. The Modal app and the deployment steps were written against Modal 1.7.0's `@app.server` signature but have not been run against a real account yet.
+KV cache events are not exposed on Modal, so leave `VLLM_KV_EVENTS` unset. The ledger stays the source of truth for cache hits, and rent needs the events, so keep rent off. vLLM's `--api-key` leaves some routes open, so `serving/vllm_auth.py` requires the key on every route except `/health` and `/ping`. The app was deployed with Modal 1.7.0 on 2026-12-05 and passed the probe. The Fly app is not connected to it yet.
 
 ## Resume a paid read
 

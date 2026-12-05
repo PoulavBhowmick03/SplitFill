@@ -15,8 +15,9 @@ The gateway needs an OpenAI-compatible vLLM endpoint that stays warm. The prefix
 
 ## What is not done
 
-- The Modal app has **never been deployed**. It was written against Modal 1.7.0's `@app.server` signature and loads cleanly, but nobody has run it on a real account yet. Expect to fix small things.
-- Nothing is verified on a real GPU. The Metal numbers in the README are from an Apple M4 Pro.
+- The Modal app was deployed on 2026-12-05 on an L4. All three probe checks passed. Two fixes were needed: a `python` symlink in the image, and `serving/vllm_auth.py`, because `--api-key` alone left `/invocations` open without a key.
+- A new API key was generated for this deploy, so the staged Fly `VLLM_API_KEY` must be replaced. `VLLM_URL` is still unset.
+- No latency or accounting benchmark has run on CUDA. The Metal numbers in the README are from an Apple M4 Pro.
 
 ## Steps
 
