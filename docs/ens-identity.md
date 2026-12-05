@@ -145,3 +145,7 @@ Provisioned on 2026-12-05 with `just ens-provision`. Re-check any time, read-onl
 
 The endpoint record is `https://splitfill-market.vercel.app`, which forwards to the Fly gateway. That gateway is not deployed yet, so the endpoint does not answer purchases yet.
 
+## 13. The agent script, tested offline
+
+`agents/market_buy.py --gateway-name splitfill.eth` resolves the gateway by name, builds its payment policy from the resolved address, pays, and prints a report whose `splitfill.verified_name` is the name the gateway verified. `sdk/python/tests/test_agents_buy.py` runs it with a mock gateway and a stub resolver. If the quote asks for a different `payTo` than the name resolves to, the script raises before anything is signed, saved or sent. If it matches, the report carries the verified name.
+
