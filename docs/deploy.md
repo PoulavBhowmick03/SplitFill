@@ -1,10 +1,10 @@
 # SplitFill deployment and recovery
 
-The [Vercel dashboard](https://split-fill.vercel.app) (the old `splitfill-market.vercel.app` name returns 404 and is not ours) forwards the public market API to the `splitfill-market-api` Fly app. The Fly app has no machine or volume yet. The dashboard shows the recorded demo while the gateway is unavailable.
+The [Vercel dashboard](https://split-fill.vercel.app) (the old `splitfill-market.vercel.app` name returns 404 and is not ours) forwards the public market API to the `splitfill-market-api` Fly app. The Fly app and its volume exist. With `VLLM_URL` unset the machine runs the simulator, so payments are real and answers are simulated. The dashboard shows the recorded demo while the gateway is unavailable.
 
 ## Start the Fly backend
 
-Use [deploy/fly/fly.toml](../deploy/fly/fly.toml) from the repository root. Keep one gateway and bridge on the same machine. Both services use SQLite on the mounted volume. Caddy accepts public HTTPS traffic through Fly Proxy and keeps operator endpoints on loopback.
+Run `fly deploy --config deploy/fly/fly.toml --ha=false --remote-only` from the repository root. The Dockerfile path in the config is relative to the config file, and the build context is the repository root. Keep one gateway and bridge on the same machine. Both services use SQLite on the mounted volume. Caddy accepts public HTTPS traffic through Fly Proxy and keeps operator endpoints on loopback.
 
 Supply a real vLLM URL that the Fly machine can reach. For cache observation and rent, also supply the private vLLM KV event endpoint. Ishita owns the choice of inference host. Measure reachability and cache events from the Fly machine before enabling rent.
 

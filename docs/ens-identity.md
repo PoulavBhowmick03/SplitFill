@@ -149,3 +149,7 @@ The endpoint record is `https://split-fill.vercel.app`, which forwards to the Fl
 
 `agents/market_buy.py --gateway-name splitfill.eth` resolves the gateway by name, builds its payment policy from the resolved address, pays, and prints a report whose `splitfill.verified_name` is the name the gateway verified. `sdk/python/tests/test_agents_buy.py` runs it with a mock gateway and a stub resolver. If the quote asks for a different `payTo` than the name resolves to, the script raises before anything is signed, saved or sent. If it matches, the report carries the verified name.
 
+## 14. Changing the endpoint record
+
+The gateway's `agent-endpoint[http]` record must name the URL agents really call. `just ens-set-endpoint <https url>` simulates the change from the owner address. Add `--send` to send it, with `SPLITFILL_SMOKE_KEY` and `SPLITFILL_ENS_RPC_URL` set. It changes that one record only. `provision.ts gateway` rewrites `agent-context` too, which would drop the ERC-8004 link the dashboard reads from it, so do not use it for this.
+

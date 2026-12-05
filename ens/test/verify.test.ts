@@ -29,6 +29,7 @@ import {
   verifyAgentLink,
 } from "../src/agent-registry.ts";
 import { planFleet } from "../src/fleet.ts";
+import { buildSetEndpoint } from "../src/set-endpoint.ts";
 import { createVerifierServer } from "../src/server.ts";
 import {
   consentTypedData,
@@ -438,4 +439,14 @@ test("agent link: record present and registry entry names the same ENS name", as
   );
   assert.deepEqual(parseCardUri(cardDataUri(card)), card);
   assert.equal(parseCardUri("https://example.com/a.json"), null);
+});
+
+test("set-endpoint changes one text record and accepts only a plain https origin", () => {
+  const call = buildSetEndpoint("splitfill.eth", OWNER.address, "https://split-fill.vercel.app/");
+  assert.ok(call.label.includes("https://split-fill.vercel.app"));
+  // setText(bytes,string,string) is 0xc7279f88 in the ENSv2 docs.
+  assert.equal(call.data.slice(0, 10), "0xc7279f88");
+  for (const bad of ["http://x.example", "https://u:p@x.example", "https://x.example/?q=1", "ftp://x"]) {
+    assert.throws(() => buildSetEndpoint("splitfill.eth", OWNER.address, bad), bad);
+  }
 });

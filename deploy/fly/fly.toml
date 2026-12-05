@@ -2,7 +2,8 @@ app = "splitfill-market-api"
 primary_region = "sin"
 
 [build]
-  dockerfile = "deploy/fly/Dockerfile"
+  # Relative to this file. The build context is still the repository root.
+  dockerfile = "Dockerfile"
 
 [env]
   SPLITFILL_BIND = "127.0.0.1:18101"
