@@ -9,6 +9,7 @@ import "./landing.css";
 import "./components.css";
 import "./agents.css";
 import "./pool.css";
+import "./docs.css";
 import { SiteHeader } from "./site-header";
 import { ToastProvider } from "./toast";
 
