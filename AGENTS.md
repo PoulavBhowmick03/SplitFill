@@ -69,7 +69,7 @@ Gateway HTTP:
 - `GET /v1/fees?blocks=N` returns recent utilization and base fees, followed by the next base fee. The sampler targets 70% cache use and caps each fee step at 12.5%.
 - `POST /mcp` is a read-only MCP server (find_gateway, list_pools, quote) served beside the gateway. See docs/mcp.md. The buy tool exists only in a local stdio server with a configured keystore.
 - `GET /claim-api/claim/status?label=` and `POST /claim-api/claim` let a wallet claim `<label>.splitfill.eth` with a signed ENSIP-28 consent. They exist only when the registrar service is configured. See docs/ens-identity.md section 15.
-- Planned endpoints include publisher registration with `POST /v1/pools` and gateway metrics with `GET /metrics`.
+- Planned endpoints include publisher registration with `POST /v1/pools` (design and open questions in docs/publish-documents.md) and gateway metrics with `GET /metrics`.
 
 Contracts:
 - `PoolRegistry.register(poolId, contentHash, uri, modelId)`, `startEpoch(poolId)`, `endEpoch(poolId)`, role `OPERATOR`.

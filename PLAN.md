@@ -48,6 +48,7 @@ The current ledger-based residency assumption fails D1 under eviction. Keep sett
 - Market documents (I): /market shows the pool's public text from the new `GET /v1/pools/{id}/document`, with its content hash checked in the browser, the pool ID and the model alias. Checked on the local Anvil market in both themes at 1440 and 390. Production shows it once the owner deploys the gateway.
 - Market samples (I): four real public documents in `fixtures/docs/` (ERC-3009 excerpt, an arXiv abstract, the Gettysburg Address, a BLS release), sources and licences in its README. `bench/local_market.py --check` publishes them on Anvil with `serving/market_operator.py` and checks each served text. NOT published on Base Sepolia: the owner runs the operator command there.
 - Market copy (I): /market now says what a read is, why the price falls as readers join, what you get back, and that payments use valueless test USDC. Quote labels drop "prefill" for plain words. Checked in both themes at 1440 and 390 on the local market.
+- Publishing by users (I): DESIGN ONLY in docs/publish-documents.md. Three options (operator-reviewed requests, a gateway endpoint with a publish fee, open on-chain registration). BLOCKED on owner decisions: who pays gas, how spam is limited, how private or paywalled text is kept out.
 - D-01 T or I: Next.js dashboard with receipt replay, cohort filters, measured Metal TTFT, and a live market quote preview. Chrome checked the HTTPS pilot.
 
 ### ENS lane (ENSv2 agent identity)
