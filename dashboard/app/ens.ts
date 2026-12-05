@@ -8,7 +8,9 @@ import {
   getAddress,
   http,
   isAddress,
+  keccak256,
   namehash,
+  toHex,
   parseAbi,
   verifyTypedData,
   type Address,
@@ -36,6 +38,12 @@ const PROFILE_ABI = parseAbi([
   "function data(bytes32 node, string key) view returns (bytes)",
 ]);
 const REGISTRY_ABI = parseAbi(["function tokenURI(uint256 agentId) view returns (string)"]);
+// ENSv2 on Sepolia: the .eth registry, and the subregistry each parent name attaches.
+const ETH_REGISTRY: Address = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+const ETH_REGISTRY_ABI = parseAbi(["function getSubregistry(string label) view returns (address)"]);
+const USER_REGISTRY_ABI = parseAbi([
+  "function getState(uint256 anyId) view returns ((uint8 status, uint64 expiry, address latestOwner, uint256 tokenId, uint256 resource))",
+]);
 
 export type EnsClient = PublicClient;
 export const createEnsClient = (rpc = ENS_RPC): EnsClient =>
@@ -134,7 +142,14 @@ export async function readProfile(client: EnsClient, name: string): Promise<Prof
 }
 
 export type ReaderStatus =
-  | { name: string; account: Address; verified: true; expiresAt: number }
+  | {
+      name: string;
+      account: Address;
+      verified: true;
+      expiresAt: number;
+      listingKey: string;
+      proofKey: string;
+    }
   | { name: string; account: Address; verified: false; reason: string };
 
 const CONSENT_TYPES = {
@@ -189,7 +204,14 @@ export async function readReader(client: EnsClient, name: string): Promise<Reade
     signature,
   }).catch(() => false);
   return ok
-    ? { name, account, verified: true, expiresAt: Number(expiresAt) }
+    ? {
+        name,
+        account,
+        verified: true,
+        expiresAt: Number(expiresAt),
+        listingKey: `accounts[${PAY_CHAIN}]`,
+        proofKey: `accounts[${PAY_CHAIN}][${account.toLowerCase()}]`,
+      }
     : fail("signature does not match");
 }
 
@@ -236,3 +258,71 @@ export async function readAgentLink(client: EnsClient, profile: Profile): Promis
     return { linked: false, reason: "the registry entry could not be read" };
   }
 }
+
+
+export type Registration = {
+  registry: Address;
+  /** 0 available, 1 reserved, 2 registered. */
+  status: number;
+  owner: Address;
+  expiresAt: number;
+};
+
+/** Who owns `name` in the parent's subregistry. Only second-level .eth parents. */
+export async function readRegistration(
+  client: EnsClient,
+  parent: string,
+  name: string,
+): Promise<Registration | null> {
+  const parentLabel = parent.replace(/\.eth$/, "");
+  const suffix = `.${parent}`;
+  if (!name.endsWith(suffix) || parentLabel.includes(".")) return null;
+  const label = name.slice(0, -suffix.length);
+  if (!label || label.includes(".")) return null;
+  try {
+    const registry = await client.readContract({
+      address: ETH_REGISTRY,
+      abi: ETH_REGISTRY_ABI,
+      functionName: "getSubregistry",
+      args: [parentLabel],
+    });
+    if (/^0x0+$/.test(registry)) return null;
+    const state = await client.readContract({
+      address: registry,
+      abi: USER_REGISTRY_ABI,
+      functionName: "getState",
+      args: [BigInt(keccak256(toHex(label)))],
+    });
+    return {
+      registry,
+      status: state.status,
+      owner: state.latestOwner,
+      expiresAt: Number(state.expiry),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The resolver contract serving `name`, as the Universal Resolver reports it. */
+export async function readResolver(client: EnsClient, name: string): Promise<Address | null> {
+  try {
+    const [, resolver] = await client.readContract({
+      address: UNIVERSAL_RESOLVER,
+      abi: UR_ABI,
+      functionName: "resolve",
+      args: [
+        bytesToHex(packetToBytes(name)),
+        encodeFunctionData({ abi: PROFILE_ABI, functionName: "addr", args: [namehash(name)] }),
+      ],
+    });
+    return resolver;
+  } catch {
+    return null;
+  }
+}
+
+export const sepoliaScan = {
+  address: (address: string) => `https://sepolia.etherscan.io/address/${address}`,
+  ensApp: (name: string) => `https://sepolia.app.ens.domains/${name}`,
+};

@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata } from "next";
 import { GeistMono } from "geist/font/mono";
 import { GeistSans } from "geist/font/sans";
@@ -6,6 +7,7 @@ import "./style.css";
 import "./shell.css";
 import "./landing.css";
 import "./components.css";
+import "./agents.css";
 import { SiteHeader } from "./site-header";
 import { ToastProvider } from "./toast";
 
@@ -45,6 +47,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             </nav>
           </div>
         </footer>
+        <Analytics />
       </body>
     </html>
   );
