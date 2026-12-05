@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { namehash } from "viem";
-import { ENS_NAME, sepoliaScan } from "./ens";
+import { createEnsClient, ENS_NAME, readFleet, sepoliaScan, type ReaderStatus } from "./ens";
 import { useToast } from "./toast";
 import { address, getWallet, walletErrorCode } from "./wallet";
 
@@ -18,7 +18,8 @@ type Service = "checking" | "live" | "offline";
 type Availability = "idle" | "checking" | "available" | "taken" | "invalid" | "error";
 type Done = { name: string; account: string; transactions: string[] };
 
-const short = (value: string) => `${value.slice(0, 8)}…${value.slice(-6)}`;
+const short = (value: string) => `${value.slice(0, 6)}…${value.slice(-4)}`;
+const day = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 
 function labelProblem(label: string): string {
   if (label.length < 3 || label.length > 32) return "Use 3 to 32 characters.";
@@ -26,7 +27,6 @@ function labelProblem(label: string): string {
   return "";
 }
 
-/** The ENSIP-28 consent the wallet signs. Its domain chain is where the records live. */
 function consentTyped(name: string, account: string, expiresAt: number) {
   return {
     domain: { name: "ENS Name Owned Accounts", version: "1", chainId: SEPOLIA_ID },
@@ -64,6 +64,8 @@ export function ClaimView() {
   const [busy, setBusy] = useState<"" | "sign" | "register" | "wallet">("");
   const [message, setMessage] = useState("");
   const [done, setDone] = useState<Done | undefined>();
+  const [fleet, setFleet] = useState<ReaderStatus[]>([]);
+  const [fleetState, setFleetState] = useState<"loading" | "ready" | "error">("loading");
   const check = useRef(0);
 
   const refreshWallet = useCallback(async () => {
@@ -98,17 +100,33 @@ export function ClaimView() {
     fetch(`${CLAIM_API}/claim/status?label=probe-claims`, { cache: "no-store" })
       .then((response) => active && setService(response.ok ? "live" : "offline"))
       .catch(() => active && setService("offline"));
+    readFleet(createEnsClient(), ENS_NAME)
+      .then((readers) => {
+        if (!active) return;
+        setFleet(readers);
+        setFleetState("ready");
+      })
+      .catch(() => active && setFleetState("error"));
     return () => {
       active = false;
     };
   }, []);
 
-  // Look up availability after the person stops typing.
   useEffect(() => {
     const value = label.trim().toLowerCase();
-    if (!value) return setAvailability("idle");
-    if (labelProblem(value)) return setAvailability("invalid");
-    if (service !== "live") return setAvailability("idle");
+    if (!value) {
+      setAvailability("idle");
+      return;
+    }
+    if (labelProblem(value)) {
+      setAvailability("invalid");
+      return;
+    }
+    if (service !== "live") {
+      const taken = fleet.some((r) => r.name.toLowerCase() === `${value}.${ENS_NAME}`);
+      setAvailability(taken ? "taken" : "idle");
+      return;
+    }
     setAvailability("checking");
     const run = ++check.current;
     const timer = setTimeout(async () => {
@@ -123,9 +141,9 @@ export function ClaimView() {
       } catch {
         if (run === check.current) setAvailability("error");
       }
-    }, 350);
+    }, 300);
     return () => clearTimeout(timer);
-  }, [label, service]);
+  }, [label, service, fleet]);
 
   async function connect() {
     const wallet = getWallet();
@@ -232,162 +250,309 @@ export function ClaimView() {
   const onSepolia = chain === SEPOLIA_HEX;
   const ready = service === "live" && !!account && onSepolia && availability === "available" && !busy;
 
-  const hint =
-    availability === "invalid"
-      ? { tone: "bad", text: labelProblem(value) }
-      : availability === "checking"
-        ? { tone: "", text: "Checking…" }
-        : availability === "available"
-          ? { tone: "ok", text: `${value}.${ENS_NAME} is available.` }
-          : availability === "taken"
-            ? { tone: "bad", text: `${value}.${ENS_NAME} is taken.` }
-            : availability === "error"
-              ? { tone: "bad", text: "Could not check availability. Try again." }
-              : { tone: "", text: "" };
-
-  if (done) {
-    return (
-      <section className="panel claim-done" aria-labelledby="claim-done-title">
-        <div className="row-head">
-          <div>
-            <h2 id="claim-done-title">You own {done.name}</h2>
-            <p className="muted">Registered on Ethereum Sepolia with your signed consent.</p>
-          </div>
-          <span className="badge ok">Claimed</span>
-        </div>
-        <dl>
-          <dt>Name</dt>
-          <dd>{done.name}</dd>
-          <dt>Owner</dt>
-          <dd>{short(done.account)}</dd>
-          <dt>Consent</dt>
-          <dd>accounts[{PAY_CHAIN_ID}] lists this wallet</dd>
-        </dl>
-        <div className="claim-row">
-          <Link className="btn btn-primary" href={`/market?name=${encodeURIComponent(done.name)}`}>
-            Buy a read with this name
-          </Link>
-          <a className="btn" href={sepoliaScan.ensApp(done.name)} target="_blank" rel="noreferrer">
-            Open in the ENS app
-          </a>
-          <a
-            className="btn"
-            href={`https://sepolia.etherscan.io/tx/${done.transactions[0]}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Registration transaction
-          </a>
-        </div>
-      </section>
-    );
-  }
-
   return (
-    <section className="panel claim-grid" aria-labelledby="claim-title">
-      <div className="row-head">
+    <div className="sf-claim-shell">
+      <div className="sf-claim-topbar">
         <div>
-          <h2 id="claim-title">Claim a subname</h2>
-          <p className="muted">
-            You sign one consent. The registrar pays the gas and registers the name to your wallet.
+          <h1 className="sf-claim-title">Claim an agent name</h1>
+          <p className="sf-claim-sub">
+            Claim a subname under <code style={{ color: "var(--ink)" }}>{ENS_NAME}</code> on Ethereum Sepolia. Your
+            wallet owns the subname and signs its ENSIP-28 consent.
           </p>
         </div>
-        <span className={`badge ${service === "live" ? "ok" : "warn"}`}>
-          {service === "live" ? "Open" : service === "checking" ? "Checking…" : "Not live yet"}
+        <span className={`sf-pill ${service === "live" ? "sf-pill-accent" : "sf-pill-warn"}`}>
+          <span className={`sf-dot${service === "live" ? "" : " warn"}`} aria-hidden="true" />
+          <span>{service === "live" ? "Registrar live" : service === "checking" ? "Checking…" : "Registrar offline"}</span>
         </span>
       </div>
 
-      {service === "offline" && (
-        <p className="field-hint" role="status">
-          Self-service claims are not switched on for this deployment yet. The registrar service
-          needs one owner grant first, so nothing here can be submitted. You can still read the{" "}
-          <Link href="/agents">existing agent names</Link>.
-        </p>
-      )}
-
-      <div className="market-field">
-        <span className="field-label">1. Wallet</span>
-        {installed === false ? (
-          <p className="field-hint" role="status">
-            No browser wallet detected. Open this page in a browser with an Ethereum wallet.
-          </p>
-        ) : !account ? (
-          <div className="claim-row">
-            <button className="btn btn-primary" type="button" disabled={busy === "wallet" || installed === undefined} onClick={() => void connect()}>
-              {busy === "wallet" ? "Connecting…" : "Connect wallet"}
-            </button>
-            <span className="muted">Wallet not connected</span>
-          </div>
+      <section className="sf-claim-grid">
+        {/* Left Column: Registration Form */}
+        {done ? (
+          <article className="sf-claim-card" aria-labelledby="claim-done-title">
+            <div className="sf-claim-section">
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+                <h2 id="claim-done-title" style={{ fontSize: "20px", fontWeight: 600 }}>
+                  You own {done.name}
+                </h2>
+                <span className="sf-pill sf-pill-accent">Claimed</span>
+              </div>
+              <p className="sf-hint">Registered on Ethereum Sepolia with your signed consent.</p>
+              <dl className="sf-consent-preview">
+                <div>
+                  <dt>Name</dt>
+                  <dd>{done.name}</dd>
+                </div>
+                <div>
+                  <dt>Owner</dt>
+                  <dd>{short(done.account)}</dd>
+                </div>
+                <div>
+                  <dt>Consent</dt>
+                  <dd>accounts[{PAY_CHAIN_ID}] lists this wallet</dd>
+                </div>
+              </dl>
+              <div className="sf-inline-row">
+                <Link className="sf-btn sf-btn-primary" href={`/market/?name=${encodeURIComponent(done.name)}`}>
+                  Buy a read with this name
+                </Link>
+                <a className="sf-btn" href={sepoliaScan.ensApp(done.name)} target="_blank" rel="noreferrer">
+                  ENS app ↗
+                </a>
+                {done.transactions[0] && (
+                  <a
+                    className="sf-btn"
+                    href={`https://sepolia.etherscan.io/tx/${done.transactions[0]}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Etherscan ↗
+                  </a>
+                )}
+              </div>
+            </div>
+          </article>
         ) : (
-          <div className="claim-row">
-            <span className="badge ok">{short(account)}</span>
-            {onSepolia ? (
-              <span className="badge ok">Sepolia</span>
-            ) : (
-              <button className="btn btn-primary" type="button" disabled={busy === "wallet"} onClick={() => void switchToSepolia()}>
-                {busy === "wallet" ? "Switching…" : "Switch to Sepolia"}
+          <article className="sf-claim-card">
+            <div className="sf-claim-section">
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+                <span className="sf-label-sm">1. Signing wallet</span>
+                {account && (
+                  <span className={`sf-pill ${onSepolia ? "sf-pill-accent" : "sf-pill-warn"}`}>
+                    {short(account)} · {onSepolia ? "Sepolia" : "Wrong network"}
+                  </span>
+                )}
+              </div>
+
+              {installed === false ? (
+                <p className="sf-hint">
+                  No browser wallet detected. Open this page in a browser with an Ethereum wallet to sign ENSIP-28
+                  consent.
+                </p>
+              ) : !account ? (
+                <div className="sf-inline-row">
+                  <button
+                    type="button"
+                    className="sf-btn sf-btn-sm"
+                    disabled={busy === "wallet" || installed === undefined}
+                    onClick={() => void connect()}
+                  >
+                    {busy === "wallet" ? "Connecting…" : "Connect wallet"}
+                  </button>
+                  <span className="sf-hint">Required to own the subname and sign consent.</span>
+                </div>
+              ) : !onSepolia ? (
+                <div className="sf-inline-row">
+                  <button
+                    type="button"
+                    className="sf-btn sf-btn-sm"
+                    disabled={busy === "wallet"}
+                    onClick={() => void switchToSepolia()}
+                  >
+                    {busy === "wallet" ? "Switching…" : "Switch to Sepolia"}
+                  </button>
+                  <span className="sf-hint">Signatures require Ethereum Sepolia; payments stay on Base Sepolia.</span>
+                </div>
+              ) : (
+                <p className="sf-hint">Ready on Ethereum Sepolia. The registrar pays registration gas.</p>
+              )}
+            </div>
+
+            <div className="sf-claim-section">
+              <label htmlFor="claim-label" className="sf-label-sm">
+                2. Choose subdomain
+              </label>
+
+              <div className="sf-claim-input-wrap">
+                <input
+                  id="claim-label"
+                  type="text"
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={32}
+                  placeholder="agent-name"
+                  value={label}
+                  disabled={!!busy}
+                  onChange={(event) => {
+                    setLabel(event.target.value);
+                    setMessage("");
+                  }}
+                  className="sf-claim-input"
+                />
+                <span className="sf-claim-suffix">.{ENS_NAME}</span>
+                <span
+                  className={`sf-claim-badge${
+                    availability === "available"
+                      ? " available"
+                      : availability === "taken" || availability === "invalid" || availability === "error"
+                        ? " taken"
+                        : ""
+                  }`}
+                >
+                  {availability === "idle"
+                    ? "Enter name"
+                    : availability === "checking"
+                      ? "Checking…"
+                      : availability === "available"
+                        ? "Available"
+                        : availability === "taken"
+                          ? "Taken"
+                          : availability === "invalid"
+                            ? "Invalid"
+                            : "Error"}
+                </span>
+              </div>
+
+              <div className="sf-claim-helper">
+                <span className="tabular-nums">
+                  {availability === "invalid" ? labelProblem(value) : `${value.length} / 32 characters`}
+                </span>
+                <span>0.0000 ETH (gas sponsored)</span>
+              </div>
+
+              <div className="sf-claim-examples">
+                <button type="button" className="sf-example-pill" onClick={() => setLabel("scout-09")}>
+                  <span className="sf-mono-sm truncate" style={{ color: "var(--ink)" }}>
+                    scout-09.{ENS_NAME}
+                  </span>
+                  <span className="sf-mono-sm" style={{ color: "var(--accent)", flexShrink: 0 }}>
+                    Try
+                  </span>
+                </button>
+                <button type="button" className="sf-example-pill" onClick={() => setLabel("reader-1")}>
+                  <span className="sf-mono-sm truncate" style={{ color: "var(--ink)" }}>
+                    reader-1.{ENS_NAME}
+                  </span>
+                  <span className="sf-mono-sm" style={{ color: "var(--muted)", flexShrink: 0 }}>
+                    Check
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="sf-claim-section">
+              <span className="sf-label-sm">3. ENSIP-28 consent typed data</span>
+              <dl className="sf-consent-preview">
+                <div>
+                  <dt>Subname node</dt>
+                  <dd>{value ? `${value}.${ENS_NAME}` : `—.${ENS_NAME}`}</dd>
+                </div>
+                <div>
+                  <dt>Payment chain</dt>
+                  <dd>Base Sepolia ({PAY_CHAIN_ID})</dd>
+                </div>
+                <div>
+                  <dt>Signer / owner</dt>
+                  <dd>{account ? short(account) : "Connect wallet"}</dd>
+                </div>
+              </dl>
+
+              <button
+                type="button"
+                disabled={!ready}
+                onClick={() => void claim()}
+                className="sf-btn sf-btn-primary sf-claim-cta"
+              >
+                {busy === "sign"
+                  ? "Waiting for wallet signature…"
+                  : busy === "register"
+                    ? "Registering on Sepolia…"
+                    : "Sign and claim"}
               </button>
+
+              {!ready && !busy && (
+                <p className="sf-hint">
+                  {service !== "live"
+                    ? "Self-service claims are disabled in this deployment (registrar service offline)."
+                    : !account
+                      ? "Connect your wallet above."
+                      : !onSepolia
+                        ? "Switch your wallet to Ethereum Sepolia."
+                        : availability !== "available"
+                          ? "Pick an available 3–32 character subname."
+                          : ""}
+                </p>
+              )}
+
+              {message && (
+                <p className="sf-claim-warn" role="alert">
+                  {message}
+                </p>
+              )}
+              <p className="sf-claim-warn">Sepolia testnet only. Does not reserve mainnet ENS.</p>
+            </div>
+          </article>
+        )}
+
+        {/* Right Column: Live Sepolia Subregistry & Registered Fleet */}
+        <article className="sf-claim-card">
+          <div className="sf-panel-head">
+            <span className="sf-label-sm">Live subnames under {ENS_NAME} (Sepolia)</span>
+            <Link href="/agents/" className="sf-mono-sm" style={{ color: "var(--accent)" }}>
+              Open full directory ↗
+            </Link>
+          </div>
+
+          <div className="sf-claim-table-wrap">
+            {fleetState === "loading" ? (
+              <div className="sf-claim-section">
+                <div className="skeleton" />
+                <div className="skeleton short" />
+              </div>
+            ) : fleetState === "error" ? (
+              <div className="sf-claim-section">
+                <p className="sf-hint">Could not reach Sepolia Universal Resolver right now.</p>
+              </div>
+            ) : fleet.length === 0 ? (
+              <div className="sf-claim-section">
+                <p className="sf-hint">No subnames resolved yet.</p>
+              </div>
+            ) : (
+              <table className="sf-claim-table">
+                <thead>
+                  <tr>
+                    <th>Subname</th>
+                    <th>Owner account</th>
+                    <th>ENSIP-28</th>
+                    <th>Inspect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fleet.map((reader) => (
+                    <tr key={reader.name}>
+                      <td>{reader.name}</td>
+                      <td>
+                        <a href={sepoliaScan.address(reader.account)} target="_blank" rel="noreferrer">
+                          {short(reader.account)}
+                        </a>
+                      </td>
+                      <td>
+                        <span className={`sf-pill ${reader.verified ? "sf-pill-accent" : "sf-pill-warn"}`}>
+                          {reader.verified ? `Valid until ${day(reader.expiresAt)}` : reader.reason}
+                        </span>
+                      </td>
+                      <td>
+                        <Link href={`/agents/?name=${encodeURIComponent(reader.name)}`}>Profile →</Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </div>
-        )}
-        <p className="field-hint">
-          The wallet must be on Ethereum Sepolia while it signs. Wallets refuse to sign for a chain
-          they are not on. Your payments stay on Base Sepolia.
-        </p>
-      </div>
 
-      <div className="market-field">
-        <label htmlFor="claim-label">2. Pick a name</label>
-        <div className="claim-input">
-          <input
-            id="claim-label"
-            type="text"
-            inputMode="text"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            maxLength={32}
-            placeholder="my-agent"
-            value={label}
-            disabled={!!busy}
-            aria-describedby="claim-hint"
-            aria-invalid={availability === "invalid" || availability === "taken"}
-            onChange={(event) => setLabel(event.target.value)}
-          />
-          <span className="claim-suffix">.{ENS_NAME}</span>
-        </div>
-        <p id="claim-hint" className="claim-status" data-tone={hint.tone} aria-live="polite">
-          {hint.text}
-        </p>
-      </div>
-
-      <div className="claim-row">
-        <button className="btn btn-primary" type="button" disabled={!ready} onClick={() => void claim()}>
-          {busy === "sign" ? "Waiting for signature…" : busy === "register" ? "Registering…" : "Sign and claim"}
-        </button>
-        {!ready && !busy && (
-          <span className="muted">
-            {service !== "live"
-              ? "Claims are not open."
-              : !account
-                ? "Connect a wallet."
-                : !onSepolia
-                  ? "Switch to Sepolia."
-                  : availability !== "available"
-                    ? "Pick an available name."
-                    : ""}
-          </span>
-        )}
-      </div>
-      {message && (
-        <p className="claim-status" data-tone="bad" role="alert">
-          {message}
-        </p>
-      )}
-      <p className="field-hint">
-        What you sign: the name&apos;s node, your account, the chain your payments use ({PAY_CHAIN_ID}),
-        and an expiry one year out. It lets the gateway confirm the name is yours. It moves no funds.
-      </p>
-    </section>
+          <div className="sf-claim-section">
+            <span className="sf-label-sm">How verification works</span>
+            <p className="sf-hint">
+              Signing grants consent for <code style={{ color: "var(--ink)" }}>accounts[{PAY_CHAIN_ID}]</code> without
+              moving funds. When your agent pays an x402 quote and attaches its ENS name, the gateway verifies the
+              signature and displays the verified subname on the completion receipt.
+            </p>
+          </div>
+        </article>
+      </section>
+    </div>
   );
 }

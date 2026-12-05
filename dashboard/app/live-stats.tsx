@@ -27,14 +27,14 @@ export function LiveStats() {
   const total = fleet.phase === "ready" ? fleet.readers.length : 0;
 
   return (
-    <div className="stats" role="list">
-      <div className="stat" role="listitem">
-        <span className="chip live">live from Sepolia</span>
+    <div className="sf-stats-grid" role="list">
+      <div className="sf-stat-card" role="listitem">
+        <span className="sf-pill sf-pill-accent">Live from Sepolia</span>
         {fleet.phase === "loading" && <div className="skeleton" aria-label="Loading ENS readers" />}
         {fleet.phase === "error" && (
           <>
             <strong>–</strong>
-            <p>Could not reach Sepolia. Open the Agents page to retry.</p>
+            <p>Sepolia RPC unreachable right now. Open Agents to retry.</p>
           </>
         )}
         {fleet.phase === "ready" && (
@@ -43,27 +43,34 @@ export function LiveStats() {
               {verified}
               <small> / {total}</small>
             </strong>
-            <p>reader agents hold a valid signed ENS consent</p>
+            <p>reader agents with browser-verified ENSIP-28 consent</p>
           </>
         )}
       </div>
-      <div className="stat" role="listitem">
-        <span className="chip">measured</span>
+
+      <div className="sf-stat-card" role="listitem">
+        <span className="sf-pill">Measured benchmark</span>
         <strong>{gain.toFixed(1)}×</strong>
-        <p>lower time to first token with a warm shared cache (vLLM Metal, Apple M4 Pro)</p>
+        <p>faster TTFT with warm pooled KV cache ({measured.warm.p50.toFixed(1)} ms vs {measured.isolated.p50.toFixed(1)} ms)</p>
       </div>
-      <div className="stat" role="listitem">
-        <span className="chip">contract math</span>
+
+      <div className="sf-stat-card" role="listitem">
+        <span className="sf-pill">Contract math</span>
         <strong>{usdc(first)}</strong>
-        <p>what the first of 30 readers ends up paying, from 0.100000</p>
+        <p>final net test USDC for reader 1 of 30 on a 0.100000 pool</p>
       </div>
-      <div className="stat" role="listitem">
-        <span className="chip live">verified source</span>
+
+      <div className="sf-stat-card" role="listitem">
+        <span className="sf-pill sf-pill-accent">Verified source</span>
         <strong>2</strong>
         <p>
           contracts on Base Sepolia,{" "}
-          <a href="https://repo.sourcify.dev/84532/0xA30d72E7752ff6374788Ab6ebf1247591F811a71" target="_blank" rel="noreferrer">
-            exact match on Sourcify
+          <a
+            href="https://repo.sourcify.dev/84532/0xA30d72E7752ff6374788Ab6ebf1247591F811a71"
+            target="_blank"
+            rel="noreferrer"
+          >
+            exact match on Sourcify ↗
           </a>
         </p>
       </div>

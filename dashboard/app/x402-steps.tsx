@@ -1,12 +1,5 @@
-// The four steps of an x402 purchase, derived from the real state of the flow.
-type Step = { title: string; body: string };
-
-const steps = (network: string): Step[] => [
-  { title: "Quote", body: "The gateway answers 402 with an exact price" },
-  { title: "Sign", body: "Your wallet signs a USDC authorization. No gas for the payment" },
-  { title: "Settle", body: `The transfer and the vault record confirm on ${network}` },
-  { title: "Receipt", body: "You get the answer and both transaction links" },
-];
+// The four steps of an x402 purchase, matching Stitch's Quote / Sign / Settle / Receipt tracker.
+const labels = ["Quote", "Sign", "Settle", "Receipt"] as const;
 const STEP_COUNT = 4;
 
 /** Index of the step in progress, or 4 when everything is done. */
@@ -22,38 +15,50 @@ export function X402Steps({
   purchase,
   result,
   busy,
-  network,
 }: {
   offer: boolean;
   purchase: boolean;
   result: boolean;
   busy: boolean;
-  network: string;
+  network?: string;
 }) {
   const current = currentStep({ offer, purchase, result });
+
   return (
-    <ol className="x402" aria-label="Payment progress">
-      {steps(network).map((step, index) => {
-        const state = index < current ? "done" : index === current ? "current" : "todo";
+    <div className="sf-tracker-grid" role="list" aria-label="Payment progress">
+      {labels.map((title, index) => {
+        const isReceiptActive = result && index === 3;
+        const isCurrent = !result && index === current;
+        const isDone = result ? index < 3 : index < current;
+        const active = isReceiptActive || isCurrent;
         return (
-          <li
-            key={step.title}
-            className={`x402-step ${state}`}
-            aria-current={state === "current" ? "step" : undefined}
+          <div
+            key={title}
+            role="listitem"
+            className={`sf-tracker-step${active ? " active" : isDone ? " done" : ""}`}
+            aria-current={active ? "step" : undefined}
           >
-            <span className="x402-dot" aria-hidden="true">
-              {state === "done" ? "✓" : index + 1}
-            </span>
-            <span className="x402-text">
-              <strong>
-                {step.title}
-                <span className="sr-only">{state === "done" ? " (done)" : state === "current" ? " (in progress)" : ""}</span>
-              </strong>
-              <small>{state === "current" && busy ? "Working…" : step.body}</small>
-            </span>
-          </li>
+            {(isDone || isReceiptActive) && (
+              <svg
+                width={isReceiptActive ? 13 : 11}
+                height={isReceiptActive ? 13 : 11}
+                viewBox="0 0 12 12"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2.5 6.2L4.8 8.5L9.5 3.5"
+                  stroke={isReceiptActive ? "#042419" : "#12D890"}
+                  strokeWidth={isReceiptActive ? 1.8 : 1.5}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            )}
+            <span>{isCurrent && busy ? `${title}…` : title}</span>
+          </div>
         );
       })}
-    </ol>
+    </div>
   );
 }

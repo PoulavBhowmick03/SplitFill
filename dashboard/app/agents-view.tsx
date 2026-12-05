@@ -31,32 +31,18 @@ type Directory =
   | { phase: "missing"; name: string }
   | { phase: "ready"; profile: Profile; resolver: string | null; link: AgentLink; fleet: Fleet };
 
-function Skeleton({ rows = 3 }: { rows?: number }) {
-  return (
-    <div className="agent-grid" role="status" aria-busy="true" aria-label="Loading agents">
-      {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="agent-card skeleton-card">
-          <div className="skeleton" />
-          <div className="skeleton short" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function ownership(reader: ReaderStatus, registration: Registration | null) {
-  if (!registration) return { ok: false, text: "not registered in a subregistry" };
-  if (registration.status !== 2) return { ok: false, text: "name is not registered" };
+  if (!registration) return { ok: false, text: "not in subregistry" };
+  if (registration.status !== 2) return { ok: false, text: "unregistered" };
   return same(registration.owner, reader.account)
     ? { ok: true, text: "owned by its own wallet" }
-    : { ok: false, text: `owned by ${short(registration.owner)}, not the reader` };
+    : { ok: false, text: `owned by ${short(registration.owner)}` };
 }
-
-/* ---------------------------------------------------------------- directory */
 
 function DirectoryView() {
   const router = useRouter();
   const [lookup, setLookup] = useState("");
+  const [filter, setFilter] = useState<"all" | "verified">("all");
   const [state, setState] = useState<Directory>({ phase: "loading" });
 
   const load = useCallback(async () => {
@@ -89,152 +75,227 @@ function DirectoryView() {
     void load();
   }, [load]);
 
-  const verified = state.phase === "ready" ? state.fleet.filter((f) => f.reader.verified).length : 0;
+  const verifiedCount = state.phase === "ready" ? state.fleet.filter((item) => item.reader.verified).length : 0;
+  const visibleFleet =
+    state.phase === "ready"
+      ? state.fleet.filter((item) => filter === "all" || item.reader.verified)
+      : [];
 
   return (
-    <>
-      <form
-        className="lookup"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const name = lookup.trim().toLowerCase();
-          if (name) router.push(`/agents/?name=${encodeURIComponent(name)}`);
-        }}
-      >
-        <label htmlFor="agent-lookup" className="sr-only">
-          Look up an agent by ENS name
-        </label>
-        <input
-          id="agent-lookup"
-          value={lookup}
-          onChange={(event) => setLookup(event.target.value)}
-          placeholder="reader-1.splitfill.eth"
-          spellCheck={false}
-          autoComplete="off"
-        />
-        <button type="submit" className="btn">
-          Look up
-        </button>
-      </form>
+    <div className="sf-agents-shell">
+      <div className="sf-agents-topbar">
+        <div>
+          <h1 className="sf-agents-title">Agents Directory</h1>
+          <p className="sf-agents-sub">
+            Live ENS subnames and ENSIP-28 consents verified straight from Ethereum Sepolia in your browser.
+          </p>
+        </div>
 
-      {state.phase === "loading" && <Skeleton />}
+        <form
+          className="sf-lookup-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const target = lookup.trim().toLowerCase();
+            if (target) router.push(`/agents/?name=${encodeURIComponent(target)}`);
+          }}
+        >
+          <label htmlFor="agent-lookup" className="sr-only">
+            Look up an agent by ENS name
+          </label>
+          <input
+            id="agent-lookup"
+            className="sf-lookup-input"
+            value={lookup}
+            onChange={(event) => setLookup(event.target.value)}
+            placeholder="reader-1.splitfill.eth"
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <button type="submit" className="btn">
+            Inspect
+          </button>
+          <Link href="/claim/" className="btn btn-primary">
+            Claim name
+          </Link>
+        </form>
+      </div>
+
+      {state.phase === "loading" && (
+        <div className="skeleton-grid" role="status" aria-busy="true" aria-label="Loading agents from Sepolia">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="skeleton-card">
+              <div className="skeleton" />
+              <div className="skeleton short" />
+            </div>
+          ))}
+        </div>
+      )}
 
       {state.phase === "error" && (
         <div className="notice" role="status">
-          <strong>Could not reach Sepolia.</strong>
-          <p>The ENS records are read straight from chain. Check your connection, then try again.</p>
-          <button type="button" className="btn" onClick={() => void load()}>
-            Try again
-          </button>
+          <strong>Could not reach Sepolia Universal Resolver.</strong>
+          <p>Check your network connection, then retry reading the onchain ENS records.</p>
+          <div className="notice-actions">
+            <button type="button" className="btn" onClick={() => void load()}>
+              Try again
+            </button>
+          </div>
         </div>
       )}
 
       {state.phase === "missing" && (
         <div className="notice" role="status">
           <strong>{state.name} has no address record on Sepolia.</strong>
-          <p>
-            Nothing to show yet. The names are written by <code>just ens-provision</code>.
-          </p>
+          <p>Run `just ens-provision` or check your Sepolia RPC configuration.</p>
         </div>
       )}
 
       {state.phase === "ready" && (
         <>
-          <section className="panel" aria-labelledby="gateway-title">
-            <div className="row-head">
-              <h2 id="gateway-title">
-                Gateway <a href={sepoliaScan.ensApp(state.profile.name)} target="_blank" rel="noreferrer">{state.profile.name} ↗</a>
+          <section className="sf-gateway-card" aria-labelledby="gateway-title">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+              <h2 id="gateway-title" style={{ fontSize: "16px", fontWeight: 600 }}>
+                Gateway Identity:{" "}
+                <a
+                  href={sepoliaScan.ensApp(state.profile.name)}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: "var(--accent)", fontFamily: "var(--font-mono)" }}
+                >
+                  {state.profile.name} ↗
+                </a>
               </h2>
+              <span className="sf-pill sf-pill-accent">Sepolia Universal Resolver</span>
             </div>
-            <dl className="facts">
-              <div>
-                <dt>Pays to</dt>
+
+            <dl className="sf-gateway-grid">
+              <div className="sf-gateway-item">
+                <dt>Pay-To Address</dt>
                 <dd>
                   <a href={sepoliaScan.address(state.profile.address)} target="_blank" rel="noreferrer">
-                    <code>{short(state.profile.address)}</code>
-                  </a>{" "}
-                  <span className="badge">resolved from the name</span>
+                    {short(state.profile.address)} ↗
+                  </a>
                 </dd>
               </div>
-              <div>
+              <div className="sf-gateway-item">
                 <dt>Endpoint</dt>
                 <dd>{state.profile.endpoint ?? "not published"}</dd>
               </div>
-              <div>
-                <dt>Payment preference</dt>
-                <dd>{state.profile.hasPaymentPreference ? "published (ENSIP-31)" : "not published"}</dd>
+              <div className="sf-gateway-item">
+                <dt>Payment Preference</dt>
+                <dd>{state.profile.hasPaymentPreference ? "Published (ENSIP-31)" : "Not published"}</dd>
               </div>
-              <div>
-                <dt>Agent registry</dt>
+              <div className="sf-gateway-item">
+                <dt>Agent Registry</dt>
                 <dd>
-                  {state.link.linked ? (
-                    <>
-                      <span className="badge ok">linked</span> ERC-8004 agent #{state.link.agentId} names this ENS
-                      name (ENSIP-25)
-                    </>
+                  {state.link.linked
+                    ? `ERC-8004 #${state.link.agentId} (ENSIP-25)`
+                    : state.link.reason}
+                </dd>
+              </div>
+              <div className="sf-gateway-item">
+                <dt>Resolver</dt>
+                <dd>
+                  {state.resolver ? (
+                    <a href={sepoliaScan.address(state.resolver)} target="_blank" rel="noreferrer">
+                      {short(state.resolver)} ↗
+                    </a>
                   ) : (
-                    <>not linked: {state.link.reason}</>
+                    "unknown"
                   )}
                 </dd>
               </div>
-              {state.resolver && (
-                <div>
-                  <dt>Resolver</dt>
-                  <dd>
-                    <a href={sepoliaScan.address(state.resolver)} target="_blank" rel="noreferrer">
-                      <code>{short(state.resolver)}</code>
-                    </a>
-                  </dd>
-                </div>
-              )}
             </dl>
           </section>
 
-          <section aria-labelledby="fleet-title" className="fleet">
-            <div className="row-head">
-              <h2 id="fleet-title">Reader agents</h2>
-              <span className="muted">
-                {state.fleet.length === 0
-                  ? "none found"
-                  : `${verified} of ${state.fleet.length} verified by their own signed consent`}
-              </span>
+          <section style={{ display: "flex", flexDirection: "column", gap: "16px" }} aria-labelledby="fleet-title">
+            <div className="sf-fleet-head">
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                <h2 id="fleet-title" style={{ fontSize: "18px", fontWeight: 600 }}>
+                  Reader Fleet
+                </h2>
+                <span className="sf-pill sf-pill-accent">
+                  {verifiedCount} / {state.fleet.length} verified consents
+                </span>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div className="sf-seg-toggle" role="group" aria-label="Filter agents">
+                  <button
+                    type="button"
+                    className={`sf-seg-btn${filter === "all" ? " active" : ""}`}
+                    onClick={() => setFilter("all")}
+                  >
+                    All ({state.fleet.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`sf-seg-btn${filter === "verified" ? " active" : ""}`}
+                    onClick={() => setFilter("verified")}
+                  >
+                    Verified ({verifiedCount})
+                  </button>
+                </div>
+                <button type="button" className="sf-copy-btn" onClick={() => void load()}>
+                  Refresh
+                </button>
+              </div>
             </div>
-            {state.fleet.length === 0 ? (
+
+            {visibleFleet.length === 0 ? (
               <div className="notice" role="status">
-                <strong>No readers under {state.profile.name} yet.</strong>
-                <p>Readers appear here once they are provisioned as reader-1, reader-2 and so on.</p>
+                <strong>No matching readers under {state.profile.name}.</strong>
+                <p>Claim a subname or switch filters to inspect all registered readers.</p>
+                <div className="notice-actions">
+                  <Link href="/claim/" className="btn btn-primary">
+                    Claim an agent name
+                  </Link>
+                </div>
               </div>
             ) : (
-              <ul className="agent-grid">
-                {state.fleet.map(({ reader, registration }) => {
+              <div className="sf-agents-grid">
+                {visibleFleet.map(({ reader, registration }) => {
                   const own = ownership(reader, registration);
                   return (
-                    <li key={reader.name}>
-                      <Link className="agent-card" href={`/agents/?name=${encodeURIComponent(reader.name)}`}>
-                        <span className="agent-name">{reader.name}</span>
-                        <code>{short(reader.account)}</code>
-                        <span className="agent-badges">
-                          {reader.verified ? (
-                            <span className="badge ok">consent valid until {day(reader.expiresAt)}</span>
-                          ) : (
-                            <span className="badge warn">{reader.reason}</span>
-                          )}
-                          <span className={`badge${own.ok ? " ok" : " warn"}`}>{own.text}</span>
+                    <Link
+                      key={reader.name}
+                      href={`/agents/?name=${encodeURIComponent(reader.name)}`}
+                      className="sf-agent-card"
+                    >
+                      <div className="sf-agent-top">
+                        <h3 className="sf-agent-name">{reader.name}</h3>
+                        <div className="sf-agent-addr-row">
+                          <span className="sf-mono-sm" style={{ color: "var(--muted)" }}>
+                            {short(reader.account)}
+                          </span>
+                          <span className={`sf-pill ${reader.verified ? "sf-pill-accent" : "sf-pill-warn"}`}>
+                            {reader.verified ? "Consent valid" : reader.reason}
+                          </span>
+                        </div>
+
+                        <div className="sf-agent-eip712">
+                          <span style={{ color: "var(--subtle)" }}>Ownership</span>
+                          <span style={{ color: own.ok ? "var(--accent)" : "var(--warning)" }}>{own.text}</span>
+                        </div>
+                      </div>
+
+                      <footer className="sf-agent-footer">
+                        <span style={{ color: "var(--muted)" }}>
+                          {reader.verified ? `Expires ${day(reader.expiresAt)}` : "Unverified"}
                         </span>
-                      </Link>
-                    </li>
+                        <span style={{ color: "var(--accent)" }}>Inspect →</span>
+                      </footer>
+                    </Link>
                   );
                 })}
-              </ul>
+              </div>
             )}
           </section>
         </>
       )}
-    </>
+    </div>
   );
 }
-
-/* ------------------------------------------------------------------ profile */
 
 type Detail =
   | { phase: "loading" }
@@ -274,58 +335,70 @@ function ProfileView({ name }: { name: string }) {
       await navigator.clipboard.writeText(text);
       toast({ tone: "success", title: "Copied", body: text });
     } catch {
-      toast({ tone: "error", title: "Could not copy", body: "Select the text and copy it by hand." });
+      toast({ tone: "error", title: "Could not copy", body: text });
     }
   }
 
   return (
-    <>
-      <p>
-        <Link className="back" href="/agents/">
+    <div className="sf-agents-shell">
+      <div className="sf-agents-topbar">
+        <Link href="/agents/" className="sf-mono-sm" style={{ color: "var(--muted)" }}>
           ← All agents
         </Link>
-      </p>
+      </div>
 
-      {state.phase === "loading" && <Skeleton rows={1} />}
+      {state.phase === "loading" && (
+        <div className="skeleton-grid" role="status" aria-busy="true" aria-label="Loading agent">
+          <div className="skeleton-card">
+            <div className="skeleton" />
+            <div className="skeleton short" />
+          </div>
+        </div>
+      )}
 
       {state.phase === "error" && (
         <div className="notice" role="status">
           <strong>Could not reach Sepolia.</strong>
           <p>Check your connection, then try again.</p>
-          <button type="button" className="btn" onClick={() => void load()}>
-            Try again
-          </button>
+          <div className="notice-actions">
+            <button type="button" className="btn" onClick={() => void load()}>
+              Try again
+            </button>
+          </div>
         </div>
       )}
 
       {state.phase === "missing" && (
         <div className="notice" role="status">
           <strong>No agent record for {name}.</strong>
-          <p>A reader has an address record and a listed consent. Names look like reader-1.{ENS_NAME}.</p>
-          <Link className="btn" href="/agents/">
-            See all agents
-          </Link>
+          <p>A reader requires an address record and an ENSIP-28 consent on Sepolia.</p>
+          <div className="notice-actions">
+            <Link className="btn" href="/agents/">
+              See all agents
+            </Link>
+          </div>
         </div>
       )}
 
       {state.phase === "ready" && (
-        <section className="panel" aria-labelledby="profile-title">
-          <div className="row-head">
-            <h2 id="profile-title">{state.reader.name}</h2>
-            {state.reader.verified ? (
-              <span className="badge ok">consent verified</span>
-            ) : (
-              <span className="badge warn">not verified</span>
-            )}
+        <section className="sf-agent-profile" aria-labelledby="profile-title">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+            <h1 id="profile-title" className="sf-agents-title">
+              {state.reader.name}
+            </h1>
+            <span className={`sf-pill ${state.reader.verified ? "sf-pill-accent" : "sf-pill-warn"}`}>
+              {state.reader.verified ? "Consent verified" : "Not verified"}
+            </span>
           </div>
-          <dl className="facts">
+
+          <dl className="sf-facts-dl">
             <div>
               <dt>Account</dt>
-              <dd>
+              <dd style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <a href={sepoliaScan.address(state.reader.account)} target="_blank" rel="noreferrer">
-                  <code>{state.reader.account}</code>
-                </a>{" "}
-                <button type="button" className="mini" onClick={() => void copy(state.reader.account)}>
+                  {state.reader.account}
+                </a>
+                <button type="button" className="sf-copy-btn" onClick={() => void copy(state.reader.account)}>
                   Copy
                 </button>
               </dd>
@@ -334,7 +407,7 @@ function ProfileView({ name }: { name: string }) {
               <dt>Consent</dt>
               <dd>
                 {state.reader.verified
-                  ? `Valid until ${day(state.reader.expiresAt)}. The signature recovers to this account, so this wallet agreed to be listed under the name (ENSIP-28).`
+                  ? `Valid until ${day(state.reader.expiresAt)}. Signature verified in this browser (ENSIP-28).`
                   : `Not verified: ${state.reader.reason}.`}
               </dd>
             </div>
@@ -345,13 +418,13 @@ function ProfileView({ name }: { name: string }) {
                   const own = ownership(state.reader, state.registration);
                   return (
                     <>
-                      <span className={`badge${own.ok ? " ok" : " warn"}`}>{own.text}</span>
+                      <span className={`sf-pill ${own.ok ? "sf-pill-accent" : "sf-pill-warn"}`}>{own.text}</span>
                       {state.registration && (
                         <>
                           {" "}
                           in subregistry{" "}
                           <a href={sepoliaScan.address(state.registration.registry)} target="_blank" rel="noreferrer">
-                            <code>{short(state.registration.registry)}</code>
+                            {short(state.registration.registry)}
                           </a>
                           {state.registration.expiresAt > 0 && <>, expires {day(state.registration.expiresAt)}</>}
                         </>
@@ -366,7 +439,7 @@ function ProfileView({ name }: { name: string }) {
                 <dt>Resolver</dt>
                 <dd>
                   <a href={sepoliaScan.address(state.resolver)} target="_blank" rel="noreferrer">
-                    <code>{short(state.resolver)}</code>
+                    {short(state.resolver)}
                   </a>
                 </dd>
               </div>
@@ -382,16 +455,16 @@ function ProfileView({ name }: { name: string }) {
               </div>
             )}
           </dl>
-          <p className="muted small">
-            Read from Sepolia in your browser through the ENS Universal Resolver. The consent signature is checked
-            here, not by our server.{" "}
-            <a href={sepoliaScan.ensApp(state.reader.name)} target="_blank" rel="noreferrer">
-              Open in the ENS app ↗
+
+          <p className="sf-mono-sm" style={{ color: "var(--muted)" }}>
+            Read from Sepolia via the ENS Universal Resolver.{" "}
+            <a href={sepoliaScan.ensApp(state.reader.name)} target="_blank" rel="noreferrer" style={{ color: "var(--accent)" }}>
+              Open in ENS app ↗
             </a>
           </p>
         </section>
       )}
-    </>
+    </div>
   );
 }
 
