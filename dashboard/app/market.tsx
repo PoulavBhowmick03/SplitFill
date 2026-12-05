@@ -265,8 +265,8 @@ export function Market() {
                 : "Live testnet market"}
             </h2>
             <p className="muted">
-              Compare the cost of a shared prefix with a standalone read.
-              Previewing a quote is free.
+              Pick a document and read it. Checking the price is free and
+              costs nothing until you sign.
             </p>
           </div>
           <div className="market-head-actions">
@@ -279,7 +279,7 @@ export function Market() {
               disabled={loading}
               onClick={() => void getQuote(pool)}
             >
-              {loading ? "Requesting quote…" : "Preview quote"}
+              {loading ? "Checking price…" : "Check price"}
             </button>
           </div>
         </div>
@@ -336,7 +336,7 @@ export function Market() {
             <div className="quote-compare">
               <div className="quote-stat pooled">
                 <div className="quote-stat-top">
-                  <span className="k">Next pooled share</span>
+                  <span className="k">Your price now</span>
                   {savingsPct > 0 && (
                     <span className="badge ok">Save {savingsPct}% vs solo</span>
                   )}
@@ -346,10 +346,10 @@ export function Market() {
               </div>
               <div className="quote-stat">
                 <div className="quote-stat-top">
-                  <span className="k">Standalone prefill</span>
+                  <span className="k">Price if you read alone</span>
                 </div>
                 <strong>{usdc(quote.standalone_prefix_price)}</strong>
-                <small>test USDC without pooling</small>
+                <small>test USDC</small>
               </div>
             </div>
             <dl className="market-facts">
