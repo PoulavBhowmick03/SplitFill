@@ -1,28 +1,24 @@
 # ENS lane brief
 
-For the person and agent who own the ENS work. Read `PLAN.md` (ENS lane, E-01 to E-09), `docs/ens-identity.md`, and `AGENTS.md` first.
+For the person and agent who own the ENS work. Read `PLAN.md` (ENS lane, E-01 to E-10) and `docs/ens-identity.md` first.
 
 ## Goal
-Make ENS load-bearing in three places: the SDK finds the gateway by name and refuses to pay if `payTo` differs from the resolved address; the gateway shows verified payer names (ENSIP-28); the orchestrator spawns the reader fleet as subnames. Prize rules: names registered and resolving on Sepolia or mainnet, no hard-coded values, a live demo link. A video alone does not qualify.
+Make ENS load-bearing: the SDK finds the gateway by name and refuses to pay if `payTo` differs from the resolved address; the gateway and dashboard show a payer's name as verified from its own signed ENSIP-28 consent; the reader fleet is a subtree of owned subnames; one text key is delegated to the gateway wallet; the name links to an ERC-8004 registry entry (ENSIP-25). Prize rules: names registered and resolving on Sepolia or mainnet, no hard-coded values, a live demo link. A video alone does not qualify.
 
-## What already exists
-- `sdk/python`: `EnsResolver` (ENSIP-26, 24, 31), `policy_for`, claim signing. Tested against a stub provider only.
-- `ens/`: verifier service and calldata provisioner. Tested offline.
-- `gateway`: `AgentIdentity`, `HttpIdentity`, `NoIdentity`.
+## State
+`splitfill.eth` is registered on Sepolia. The whole flow is built and passes on a local fork of Sepolia against the real ENSv2 contracts. **Nothing has been written to real Sepolia yet.**
 
 ## Your order
-1. E-02: register the parent on Sepolia at https://manager.ens.dev/. Check it has a resolver before any write.
-2. E-03: write the gateway records. Setters take DNS-encoded names. Send data records with viem, not ens-cli.
-3. E-09 is done in code. Your job is to publish real consents: each agent signs with `sign_consent`, then you write its two records with `ens/src/provision.ts agent` (see `docs/ens-identity.md`, section 3).
-4. E-06: owned subnames through the ens-cli subregistry commands, 20 or more.
-5. E-07, if time: pool names on a separate resolver with a setter role scoped to one text key. Show one allowed and one rejected write.
+1. `SPLITFILL_ENS_OWNER=<owner address> just ens-rehearse`. No key, no real transaction. It must print PASSED.
+2. Fund the owner wallet with Sepolia ETH from a faucet.
+3. Set `SPLITFILL_SMOKE_KEY` (a testnet key), `SPLITFILL_GATEWAY_URL`, `SPLITFILL_PAY_TO` and `SPLITFILL_GATEWAY_WALLET`, then `just ens-provision <Sepolia RPC>`. This sends real transactions.
+4. Open the dashboard ENS card and check it reads the same state live.
 
 ## Rules
+- Testnet keys only. Reader wallet keys land in `ens/.fleet/keys.json`, which is gitignored. Never commit it.
 - Core path stays independent of ENS. Rust never links ENS code.
-- ens-cli is experimental, prints unsigned calldata, and is not on npm. Our script signs and broadcasts.
-- ENSIP-24 is a draft. Beta contracts may have defects. Library floors: viem 2.35.0, web3.py 7.16.0.
-- Context for your agent: https://docs.ens.domains/llms-full.txt.
+- ENSIP-24, 25 and 28 are drafts or new. Beta contracts may have defects.
 - Own worktree and branch. Small commits. `just check` green before you push.
 
 ## Kill rule
-Name registered and resolving from the SDK by the integration gate in PLAN.md, or the ENS work stops and names show on the dashboard only.
+Names resolving from the SDK on real Sepolia by the integration gate in PLAN.md, or the ENS work stops and names show on the dashboard only.

@@ -14,12 +14,13 @@ The local screen track is `bench/artifacts/splitfill-demo.mp4`. It has no audio.
 
 ## ENS segment (not recorded yet)
 
-Record this only after the names are live on Sepolia and `just ens-smoke` has passed. Until then none of it is real, so do not narrate it as done.
+Record this only after `just ens-provision` has written the records to real Sepolia. Until then it is rehearsed on a fork, not live, so do not narrate it as live.
 
 | Screen | Points to cover |
 |---|---|
-| SDK run, name only | The agent is given `gateway.<parent>.eth`, not a URL. It resolves the endpoint and `payTo` from ENS. |
+| SDK run, name only | The agent is given `splitfill.eth`, not a URL. It resolves the endpoint and `payTo` from ENS. |
 | SDK run, wrong `payTo` | A gateway whose 402 names a different `payTo` is refused. This is what breaks without the name. |
-| Dashboard receipts | Reader subnames appear with a verified badge. Show the explorer link to a name's `accounts[...]` record. |
-| Rejected claim | A reader claiming a name that does not list its account gets no badge. The read still settles. |
-
+| Dashboard ENS card | Live from Sepolia: pay-to, endpoint, payment preference, the ERC-8004 link, and each reader verified by its own signed consent, re-checked in the browser. |
+| Explorer | The reader subnames are owned by their own wallets in a UserRegistry under the parent. |
+| Delegation | One allowed write and one rejected write by the gateway wallet, scoped to a single text key. |
+| Prune and regrow | A weak reader is unregistered and its consent revoked, so it no longer verifies. A new reader takes its place. |
