@@ -1,4 +1,8 @@
-"""Publish a new public document by paying its fee, then read it as reader 1, on Anvil."""
+"""Publish public documents on Anvil, both ways.
+
+Stage 1: pay the publish fee, then read as reader 1 in a second payment.
+Stage 2: one payment of C + fee publishes the document and reads it as reader 1.
+"""
 
 import argparse
 import base64
@@ -24,6 +28,7 @@ FEE = 10_000
 DOCUMENT = (ROOT / "fixtures/docs/gettysburg-address.txt").read_text()
 SECOND = (ROOT / "fixtures/docs/eip-3009.txt").read_text()
 THIRD = (ROOT / "fixtures/docs/arxiv-2502.07776.txt").read_text()
+FOURTH = (ROOT / "fixtures/docs/bls-employment-situation-2026-11.txt").read_text()
 TRANSFER = {
     "TransferWithAuthorization": [
         {"name": "from", "type": "address"},
@@ -142,7 +147,7 @@ def main() -> None:
             cwd=ROOT / "serving/mock-vllm",
         )
         wait_http(upstream + "/metrics")
-        chain = LocalChain.start(start, 3)
+        chain = LocalChain.start(start, 4)
         operator = Account.from_mnemonic(MNEMONIC)
         bridge = FirstOpenPending(
             Settings(
@@ -187,7 +192,7 @@ def main() -> None:
             "SPLITFILL_DISCOVERY_DELAY_SECONDS": "0",
             "SPLITFILL_PUBLISH_ENABLED": "true",
             "SPLITFILL_PUBLISH_FEE": str(FEE),
-            "SPLITFILL_PUBLISH_MAX": "2",
+            "SPLITFILL_PUBLISH_MAX": "3",
             "SPLITFILL_PUBLISH_MODELS": model,
             "SPLITFILL_PUBLISH_BLOCKLIST": str(blocklist),
         }
@@ -358,18 +363,161 @@ def main() -> None:
         )
         assert int(claimable.split()[0]) == COST // 2
 
-        # 7. The second agent asks about a new document with the SDK in one call:
-        # lookup, publish fee, then the first read at the full price.
+        # 7. Stage 2: a founder publishes and reads in ONE payment of C + fee. The
+        # registration is still confirming and the gateway restarts in the middle.
+        founder2 = key(4)
+        founder2_address = Account.from_key(founder2).address
+        second_document = canonical_document(SECOND)
+        second_id = pool_id(model, second_document)
+        ask = {
+            "model": model,
+            "messages": [{"role": "user", "content": "What does it define?"}],
+            "max_tokens": 8,
+            "splitfill": {
+                "publish": {"document": SECOND, "model": model, "source": "EIP text"}
+            },
+        }
+        quoted = wire.post("/v1/chat/completions", json=ask)
+        assert quoted.status_code == 402, quoted.text
+        offer = quoted.json()
+        challenge = json.loads(base64.b64decode(quoted.headers["PAYMENT-REQUIRED"]))
+        terms = challenge["accepts"][0]
+        scope = terms["extra"]["splitfill"]
+        assert offer["kind"] == scope["kind"] == "publish_read"
+        assert scope["poolId"] == second_id and scope["index"] == "1"
+        assert (scope["cost"], scope["fee"]) == (str(COST), str(FEE))
+        assert terms["amount"] == offer["max_amount"] == str(COST + FEE)
+        assert challenge["resource"]["url"] == base + "/v1/chat/completions"
+
+        def attestation_object(signer: bytes, claimed: str | None = None) -> dict:
+            wire_value = sign_attestation(offer["attestation"], signer, claimed)
+            return json.loads(base64.b64decode(wire_value))
+
+        def signed_ask(attestation: dict) -> dict:
+            body = json.loads(json.dumps(ask))
+            body["splitfill"]["publish"]["attestation"] = attestation
+            return body
+
+        # A forged attestation in the one payment costs nothing and spends no gas.
+        operator_before = balance(chain.operator)
+        vault_before = balance(chain.vault)
+        founder2_before = balance(founder2_address)
+        forged = wire.post(
+            "/v1/chat/completions",
+            json=signed_ask(attestation_object(key(3), founder2_address)),
+            headers={"PAYMENT-SIGNATURE": sign_fee(challenge, founder2)},
+        )
+        assert forged.status_code == 400, forged.text
+        assert balance(founder2_address) == founder2_before
         assert sdk.find_pool(SECOND, model=model) is None
+
+        # The real payment. The bridge holds the registration back once.
+        quoted = wire.post("/v1/chat/completions", json=ask)
+        challenge = json.loads(base64.b64decode(quoted.headers["PAYMENT-REQUIRED"]))
+        offer = quoted.json()
+        paid_body = signed_ask(attestation_object(founder2))
+        paid_headers = {"PAYMENT-SIGNATURE": sign_fee(challenge, founder2)}
+        bridge.held = True
+        confirming = wire.post(
+            "/v1/chat/completions", json=paid_body, headers=paid_headers
+        )
+        assert confirming.status_code == 202, confirming.text
+        assert confirming.json()["status"] == "confirming"
+        assert founder2_before - balance(founder2_address) == COST + FEE
+        stop(process)
+        process = gateway()
+        deadline = time.monotonic() + 30
+        while sdk.find_pool(SECOND, model=model) is None:
+            assert time.monotonic() < deadline, (
+                "the paid publish and read was not resumed"
+            )
+            time.sleep(0.5)
+
+        # The resent request gets the answer. The payment moved once, by exactly C + fee.
+        answered = wire.post(
+            "/v1/chat/completions", json=paid_body, headers=paid_headers
+        )
+        assert answered.status_code == 200, answered.text
+        founder_out = answered.json()
+        founder_receipt = json.loads(
+            base64.b64decode(answered.headers["PAYMENT-RESPONSE"])
+        )
+        assert founder_receipt["amount"] == str(COST + FEE)
+        assert founder_out["splitfill"]["reader_index"] == 1
+        assert founder_out["splitfill"]["prefix_paid"] == str(COST)
+        published = founder_out["splitfill"]["published"]
+        assert published["pool"]["published_by"]["reviewed"] is False
+        assert published["transactions"]["payment"] == founder_receipt["transaction"]
+        again = wire.post("/v1/chat/completions", json=paid_body, headers=paid_headers)
+        assert again.status_code == 200 and again.json() == founder_out
+        assert founder2_before - balance(founder2_address) == COST + FEE
+        assert balance(chain.operator) - operator_before == COST + FEE
+        # The vault holds nothing for reader 1 and records the read at C.
+        assert balance(chain.vault) == vault_before
+        epoch_state = chain.call(
+            chain.vault,
+            "epochs(bytes32,uint256)(uint128,uint64,uint64,uint256,uint256,bool)",
+            second_id,
+            "1",
+        ).splitlines()
+        assert int(epoch_state[0].split()[0]) == COST and int(epoch_state[1]) == 1
+        reader_state = chain.call(
+            chain.vault,
+            "reads(bytes32,uint256,address)(uint64,uint128)",
+            second_id,
+            "1",
+            founder2_address,
+        ).splitlines()
+        assert int(reader_state[0]) == 1
+        # Resumed once: one register, one epoch start and one vault record.
+        signed_payment = json.loads(base64.b64decode(paid_headers["PAYMENT-SIGNATURE"]))
+        nonce = signed_payment["payload"]["authorization"]["nonce"].lower()
+        journal_key = f"{founder2_address.lower()}/{nonce}"
+        steps = [
+            row[0]
+            for row in bridge.journal.execute(
+                "SELECT step FROM operator_transactions WHERE key=? ORDER BY step",
+                (journal_key,),
+            )
+        ]
+        assert steps == ["register", "start"], steps
+        anchors = bridge.journal.execute(
+            "SELECT COUNT(*) FROM operations WHERE key=? AND anchor_tx IS NOT NULL",
+            (journal_key,),
+        ).fetchone()[0]
+        assert anchors == 1
+
+        # 8. Wallet B joins the stage 2 pool: no fee, reader 2 at ceil(C/2).
+        before = balance(Account.from_key(key(2)).address)
+        joined = sdk.read_or_create(
+            SECOND, model, "Who signs it?", budget, key(2), max_tokens=8
+        )
+        assert not joined["published"] and joined["publish_fee"] == 0
+        assert joined["read_paid"] == -(-COST // 2)
+        assert before - balance(Account.from_key(key(2)).address) == -(-COST // 2)
+        assert joined["splitfill"]["reader_index"] == 2
+        claimable = chain.call(
+            chain.vault,
+            "claimable(bytes32,uint256,address)(uint128)",
+            second_id,
+            "1",
+            founder2_address,
+        )
+        assert int(claimable.split()[0]) == COST // 2
+
+        # 9. Wallet B asks about a new document with the SDK in one call. The gateway
+        # offers one payment, so lookup, publish and first read cost C + fee together.
+        assert sdk.find_pool(THIRD, model=model) is None
         before = balance(Account.from_key(key(2)).address)
         created = sdk.read_or_create(
-            SECOND, model, "What does it define?", budget, key(2), max_tokens=8
+            THIRD, model, "What does it measure?", budget, key(2), max_tokens=8
         )
-        assert created["published"] and created["publish_fee"] == FEE
+        assert created["published"] and created["single_payment"]
+        assert created["publish_fee"] == FEE
         assert created["read_paid"] == COST and created["spent"] == FEE + COST
         assert created["splitfill"]["reader_index"] == 1
         assert before - balance(Account.from_key(key(2)).address) == FEE + COST
-        assert sdk.find_pool(SECOND, model=model).pool_id == created["pool_id"]
+        assert sdk.find_pool(THIRD, model=model).pool_id == created["pool_id"]
         result = {"transactions": created["publish_transactions"]}
         gas = {
             step: int(
@@ -381,11 +529,16 @@ def main() -> None:
             for step in ("register", "epoch")
         }
 
-        # 8. Limits: the cap of two user pools is reached.
-        third = {"document": THIRD, "model": model}
-        assert wire.post("/v1/pools", json=third).status_code == 409
+        # 10. Limits: the cap of three user pools is reached, for both kinds.
+        fourth = {"document": FOURTH, "model": model}
+        assert wire.post("/v1/pools", json=fourth).status_code == 409
+        fourth_ask = {
+            **ask,
+            "splitfill": {"publish": {"document": FOURTH, "model": model}},
+        }
+        assert wire.post("/v1/chat/completions", json=fourth_ask).status_code == 409
 
-        # 9. The operator unpublishes and blocks the first document from loopback.
+        # 11. The operator unpublishes and blocks the first document from loopback.
         assert wire.delete(f"/v1/operator/pools/{identity}").status_code == 401
         removed = wire.delete(
             f"/v1/operator/pools/{identity}",
@@ -395,17 +548,17 @@ def main() -> None:
         assert removed.status_code == 200, removed.text
         assert removed.json()["was_user_published"] is True
         remaining = [pool["pool_id"] for pool in wire.get("/v1/pools").json()["pools"]]
-        assert identity not in remaining and len(remaining) == 1
+        assert identity not in remaining and len(remaining) == 2
         assert content in blocklist.read_text()
         assert wire.post("/v1/pools", json=body).status_code == 403
 
-        # 10. A slot is free again, but the founder published within the hour.
-        quoted = wire.post("/v1/pools", json=third)
+        # 12. A slot is free again, but each founder published within the hour.
+        quoted = wire.post("/v1/pools", json=fourth)
         assert quoted.status_code == 402
         challenge = json.loads(base64.b64decode(quoted.headers["PAYMENT-REQUIRED"]))
         limited = wire.post(
             "/v1/pools",
-            json=third,
+            json=fourth,
             headers={
                 "PAYMENT-SIGNATURE": sign_fee(challenge, founder),
                 "X-SplitFill-Attestation": sign_attestation(
@@ -414,13 +567,35 @@ def main() -> None:
             },
         )
         assert limited.status_code == 429, limited.text
+        quoted = wire.post("/v1/chat/completions", json=fourth_ask)
+        assert quoted.status_code == 402, quoted.text
+        challenge = json.loads(base64.b64decode(quoted.headers["PAYMENT-REQUIRED"]))
+        offer = quoted.json()
+        limited_body = json.loads(json.dumps(fourth_ask))
+        limited_body["splitfill"]["publish"]["attestation"] = json.loads(
+            base64.b64decode(sign_attestation(offer["attestation"], founder2))
+        )
+        limited = wire.post(
+            "/v1/chat/completions",
+            json=limited_body,
+            headers={"PAYMENT-SIGNATURE": sign_fee(challenge, founder2)},
+        )
+        assert limited.status_code == 429, limited.text
 
         report = {
             "network": "Anvil",
             "pool": identity,
             "publish_fee": FEE,
-            "fee_transaction": result["transactions"]["fee"],
             "resumed_after_restart": True,
+            "one_payment": {
+                "pool": second_id,
+                "paid": COST + FEE,
+                "vault_read_price": COST,
+                "payment_transaction": founder_receipt["transaction"],
+                "vault_transaction": published["transactions"]["vault"],
+                "resumed_after_restart": True,
+                "founder_claimable_after_reader_2": COST // 2,
+            },
             "register_gas": gas["register"],
             "start_epoch_gas": gas["epoch"],
             "founder_read": first_receipt.transaction,
@@ -429,7 +604,9 @@ def main() -> None:
         args.output.write_text(json.dumps(report, indent=2) + "\n")
         print(
             "Published for a fee (resumed after a restart), read as reader 1, rebated at "
-            "reader 2, hit the cap and the wallet limit, then unpublished. "
+            "reader 2. Published and read in one payment of C + fee (resumed after a "
+            "restart), rebated at reader 2. Hit the cap and the wallet limit, then "
+            "unpublished. "
             f"Registration gas: {gas['register']} + {gas['epoch']}",
             flush=True,
         )

@@ -1,6 +1,11 @@
 # Publishing a public document
 
-Status: built and tested on a local Anvil chain (`bench/publish_demo.py`, part of `just check`). Off by default. It is not turned on for the live gateway: that is the owner's decision (see [What the owner must decide](#what-the-owner-must-decide)).
+Status:
+
+- Stage 1 (a publish fee, then a separate read) is live on Base Sepolia since 2026-12-06. See docs/base-sepolia.md.
+- Stage 2 ([one payment for the fee and the first read](#one-payment-for-the-fee-and-the-first-read)) is built and tested on a local Anvil chain (`bench/publish_demo.py`, part of `just check`). It is not deployed. A fee settled by the live x402.org facilitator in one payment of C + fee has not been tested.
+
+Both are off by default (`SPLITFILL_PUBLISH_ENABLED`).
 
 ## The idea
 
@@ -8,7 +13,7 @@ Publishing is a by-product of the first paid read, not a separate admin feature.
 
 1. Canonicalize the text (`splitfill.canonical_document`), hash it, and look for a pool with `GET /v1/pools?content_hash=<hash>`.
 2. If the pool exists, buy as reader n and pay `ceil(C/n)`. This path is unchanged.
-3. If there is no pool, publish it with `POST /v1/pools`, then read as reader 1 and pay the full prefill price C. The founder gets its own answer anyway, and earns rebates if others read later.
+3. If there is no pool, publish it and read it as reader 1 at the full prefill price C. With stage 2 this is one payment of C + fee to `POST /v1/chat/completions`. With stage 1 it is `POST /v1/pools` for the fee, then a normal read. The founder gets its own answer anyway, and earns rebates if others read later.
 
 Spam is limited by economics. Every new pool costs its creator the publish fee and, in practice, the first read at C.
 
@@ -32,13 +37,59 @@ The gateway computes the pool ID with the same function as `serving/market_opera
 
 The publisher then buys its own read through `POST /v1/chat/completions` as reader 1.
 
+## One payment for the fee and the first read
+
+Stage 2. A founder publishes and reads in one signed x402 authorization of C + fee. The fee stays with the operator. The vault records the read for exactly C, as reader 1. The rebate math, the contracts and `fixtures/pricing/*.json` do not change, and stage 1 keeps working.
+
+`POST /v1/chat/completions` with `splitfill.publish` in place of a pool ID:
+
+```json
+{"model": "splitfill-a", "max_tokens": 128,
+ "messages": [{"role": "user", "content": "Who is speaking?"}],
+ "splitfill": {"publish": {"document": "…", "model": "splitfill-a", "source": "…",
+                           "attestation": {"publisher": "0x…", "contentHash": "0x…",
+                                           "expiresAt": 1796480000, "signature": "0x…"}}}}
+```
+
+`model` must equal `splitfill.publish.model`. The attestation is the same EIP-712 message as stage 1. It goes in the body, or in `X-SplitFill-Attestation`. Do not send `X-SplitFill-Pool` or `splitfill.pool_id` with it.
+
+| Situation | Answer |
+|---|---|
+| The pool exists | The normal 402 quote for reader n. No fee. Paying that quote with the same body is a normal read. |
+| No pool, no payment | 402. One exact option for C + fee. `extra.splitfill` carries `kind: "publish_read"`, `poolId`, `contentHash`, `model`, `index: "1"`, `cost` (C), `fee` and `vault` as separate fields, so a client can check both parts. The body repeats them (`prefix_price`, `publish_fee`, `max_amount`) with the attestation template, the limits and the notice. |
+| Payment and attestation | 200 with the answer. `PAYMENT-RESPONSE` carries the transfer of C + fee and the vault transaction. `splitfill.published` has the pool, the fee and the payment, register, epoch and vault transactions. |
+| Still confirming | 202 with `status: confirming`. The gateway finishes the publish and prepares the answer on its own, also after a restart. Send the same signed request again for the answer. Never sign a new payment. |
+| Someone published the text after the quote | The normal 402 quote for the existing pool. The gateway checks this before it calls the bridge, so nothing was charged. |
+| The answer failed after payment | 502. The read is paid and recorded as reader 1. Send the same signed request again for the answer. It is not charged again. |
+
+Every stage 1 guard applies: the attestation is checked before any gas, 16 KB, model allowlist, blocklist, one publish per wallet per interval, the pool cap, and the unreviewed label. Both kinds count against the same cap and wallet limit.
+
+### Order of operations
+
+1. The bridge (`POST /publish` on loopback, kind `publish_read`) checks the terms: C equals `SPLITFILL_PREFIX_COST`, the fee equals `SPLITFILL_PUBLISH_FEE`, the authorization is exactly C + fee to the operator, and the vault is the configured one. It recovers the attestation signer. It refuses a document that is already registered on chain. All of this happens before the facilitator is called.
+2. The facilitator verifies and settles one transfer of C + fee to the operator's `payTo`.
+3. The bridge sends `register`, then `startEpoch`, each journaled.
+4. Only then does it send `recordFacilitatedRead(poolId, epoch, founder, C, 1, nonce, transfer)`. The contract checks that the authorization was used and that the epoch is active, then records reader 1 at cost C. At index 1 the vault pulls nothing from the operator, exactly as for any reader 1 today. So all of C + fee stays with the operator. Later readers fund reader 1's rebate the same way as before: the vault pulls `ceil(C/n)` from the operator for reader n.
+5. The gateway checks the vault receipt (`FacilitatedPaymentRecorded` and `AuthorizationRecorded` with index 1 and price C). It writes reader 1 into the new pool's ledger before it lists the pool, so the next quote is reader 2 at once. Then it runs the inference and stores the answer once.
+
+The bridge's read path still accepts only `amount == ceil(C/n)` (`Payment.parse`), and the publish path rejects read terms, so a `publish_read` payment is never a plain read and the reverse.
+
+Stage 2 needs facilitated settlement, which publishing already requires. The atomic local mode records reads with `recordAuthorizedRead`, which fixes the transfer at `ceil(C/index)` inside the contract, so it cannot carry C + fee without a contract change.
+
+### What the founder can lose
+
+- Refused before settlement (bad attestation or terms, a registered document, the facilitator says invalid, the authorization expired unused): nothing.
+- Settled, but registration, the epoch start or the vault record is still pending: nothing lost. The gateway keeps the job and resumes it on every retry, every few seconds in the background, and after a restart. The authorization nonce is single use, so it is never charged twice. Each operator transaction is journaled, so the pool is never registered twice.
+- Settled and the pool open, but another wallet became reader 1 before the vault record: the founder is out C + fee, with no recorded read and no answer, and the publish stays pending. This needs the operator to list the same document by hand in that window. The gateway itself lists a user pool only after the bridge finishes. No refund path is built. The operator would refund by hand from `payTo`. That is the owner's call (see below).
+- Recorded as reader 1, but the inference keeps failing: the founder paid C + fee, holds reader 1's rebate rights, and has no answer until the inference host is back. A normal read runs the inference before it settles, so this case is new to stage 2.
+
 ## Clients
 
 The server stays simple. Clients compose the steps.
 
-- **Python SDK.** `Client.find_pool(document)` looks the text up and spends nothing. `Client.read_or_create(document, model, question, policy, key)` looks up, publishes if needed, then reads. It refuses a quote that names another document, builds the attestation from the text itself instead of trusting the gateway's template, and pays at most `policy.max_amount` for the fee and the read together. `bench/publish_demo.py` uses it for the second agent: one call that finds an existing pool and reads at C/2, and one call that publishes a new document and reads at C.
-- **MCP.** `find_pool` is a read-only tool, so it is on the public `/mcp`. `read_or_create` exists only in the local mode that can buy, with the same ENS-only gateway, required `max_amount` and session cap as `buy`. The public server gains no tool that spends money.
-- **Dashboard.** `/publish` takes pasted text, shows the byte count, the hash computed in the browser, the fee and the unreviewed label, then signs the attestation and the fee in the wallet and opens `/market/?pool=<id>`. It handles no wallet, wrong network, too large, already exists (with a link to buy), too little USDC for the fee, still confirming, and refusals from the gateway. It was checked on the local Anvil market at 1440 and 390 pixels in both themes, with a test wallet that signed a real publish through the local bridge.
+- **Python SDK.** `Client.find_pool(document)` looks the text up and spends nothing. `Client.read_or_create(document, model, question, policy, key)` looks up, publishes if needed, then reads. It asks for the one-payment quote first. A 404 means the gateway predates stage 2, and it falls back to the two payments of stage 1. It refuses a quote that names another document or whose cost and fee do not add up to the amount, and a fee above `max_fee` (default 10000). It builds the attestation from the text itself instead of trusting the gateway's template, and pays at most `policy.max_amount` for the fee and the read together. `bench/publish_demo.py` uses it for the second agent: it joins an existing pool and reads at C/2, then publishes a new document in one payment of C + fee.
+- **MCP.** `find_pool` is a read-only tool, so it is on the public `/mcp`. `read_or_create` exists only in the local mode that can buy, with the same ENS-only gateway, required `max_amount` and session cap as `buy`. It calls the SDK, so it uses one payment when the gateway offers it. The public server gains no tool that spends money.
+- **Dashboard.** `/publish` takes pasted text and a first question. It shows the byte count, the hash computed in the browser, the fee, the first read and the total, and the unreviewed label. It signs the attestation and one payment in the wallet, then opens `/market/?pool=<id>` with the answer. Against a gateway without stage 2 it signs the fee alone, as before. It handles no wallet, wrong network, too large, already exists (with a link to buy), too little USDC, still confirming, and refusals from the gateway. Stage 2 was checked on the local Anvil market at 1440 and 390 pixels in both themes, with test wallets that signed two real one-payment publishes through the local bridge. Each wallet's balance dropped by exactly 0.11 test USDC.
 
 ### The attestation
 
@@ -127,12 +178,13 @@ Every user-published pool carries `published_by` in `GET /v1/pools`, `GET /v1/po
 
 Each of these needs the owner, Fly access or funds, so none is done:
 
-1. **Turn it on in production.** Set `SPLITFILL_PUBLISH_ENABLED=true` in `deploy/fly/fly.toml` (both children read it), choose a blocklist path on the volume, and `fly deploy`. Until then the live gateway answers 403.
+1. **Deploy stage 2.** Stage 1 is on in production. Stage 2 needs a new gateway and bridge build on Fly (`fly deploy`) and a Vercel redeploy for `/publish`. No new variable. Then settle one payment of C + fee on Base Sepolia with a funded wallet, and check the facilitator signer's ETH first (docs/base-sepolia.md).
 2. **The fee.** 10000 is the requested default. Lower it toward the measured gas once the operator has a few real registrations on Base Sepolia.
 3. **The x402.org facilitator and fee terms.** The local run uses a stand-in facilitator. The live one already settles reads that carry `extra.splitfill`, and the fee terms use the same shape, but no publish fee has been settled on Base Sepolia yet. Test one with a funded wallet before announcing the feature.
 4. **The pool cap.** 50 is the requested default. Measure how many documents the Modal L4 keeps warm before raising it.
 5. **Takedowns.** Decide who handles a takedown request and where people send one. The unpublish endpoint is the tool, but there is no public contact yet.
-6. **One operator key in two places.** The bridge and `serving/market_operator.py` both sign with the operator key. Do not run the operator tool while the bridge is registering a pool, or the two can pick the same nonce. This was already true for vault anchors.
+6. **A refund path for stage 2.** If someone else is recorded as reader 1 between registration and the founder's vault record, the founder has paid C + fee for no read. Only a hand listing by the operator can cause it. No automatic refund is built. Decide whether a manual refund from `payTo` is enough.
+7. **One operator key in two places.** The bridge and `serving/market_operator.py` both sign with the operator key. Do not run the operator tool while the bridge is registering a pool, or the two can pick the same nonce. This was already true for vault anchors.
 
 Earlier design options (operator-reviewed requests, open on-chain registration) are in this file's git history.
 

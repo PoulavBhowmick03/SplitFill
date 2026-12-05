@@ -645,9 +645,27 @@ fn upstream_request(config: &Config, headers: &HeaderMap, body: &Value) -> Resul
     if id.or(body_id) != Some(config.pool.id.as_str()) {
         return Err(ApiError(StatusCode::NOT_FOUND, "pool not found"));
     }
-    if body["model"] != config.pool.model
-        || !matches!(body["stream"], Value::Null | Value::Bool(false))
-    {
+    if body["model"] != config.pool.model {
+        return Err(bad_request(
+            "expected the pool model and non-streaming requests",
+        ));
+    }
+    let (question, max_tokens) = read_question(body)?;
+    Ok(json!({
+        "model": config.pool.model,
+        "messages": [
+            {"role": "system", "content": config.pool.document},
+            {"role": "user", "content": question}
+        ],
+        "cache_salt": config.pool.salt,
+        "stream": false,
+        "max_tokens": max_tokens,
+    }))
+}
+
+/// One non-streaming user question and its token limit.
+fn read_question(body: &Value) -> Result<(&str, u64), ApiError> {
+    if !matches!(body["stream"], Value::Null | Value::Bool(false)) {
         return Err(bad_request(
             "expected the pool model and non-streaming requests",
         ));
@@ -670,16 +688,42 @@ fn upstream_request(config: &Config, headers: &HeaderMap, body: &Value) -> Resul
         })
         .transpose()?
         .unwrap_or(128);
-    Ok(json!({
-        "model": config.pool.model,
-        "messages": [
-            {"role": "system", "content": config.pool.document},
-            {"role": "user", "content": question}
-        ],
-        "cache_salt": config.pool.salt,
-        "stream": false,
-        "max_tokens": max_tokens,
-    }))
+    Ok((question, max_tokens))
+}
+
+/// The founder's answer for a pool published and read in one payment. `read` is the
+/// question as `{model, messages, max_tokens}`; `key` is the payment key.
+async fn founder_answer(app: &App, read: &Value, key: &str) -> Result<Value, ApiError> {
+    let mut body = read.clone();
+    body["splitfill"] = json!({"pool_id": app.config.pool.id});
+    let mut request = upstream_request(&app.config, &HeaderMap::new(), &body)?;
+    request["messages"][0]["content"] = json!(document_with_reference(
+        &app.config.pool.document,
+        &digest(key.as_bytes())
+    ));
+    let started = Instant::now();
+    let mut output = post_json(
+        &app.upstream_client,
+        &app.config.upstream,
+        "v1/chat/completions",
+        &request,
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "inference unavailable"))?;
+    if !output["choices"].is_array() {
+        return Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "invalid inference response",
+        ));
+    }
+    output["splitfill"] = json!({
+        "pool_id": app.config.pool.id,
+        "epoch": app.config.pool.epoch,
+        "reader_index": 1,
+        "prefix_paid": app.config.pool.cost.to_string(),
+        "inference_ms": started.elapsed().as_millis(),
+    });
+    Ok(output)
 }
 
 fn unix_time() -> Result<u64, ApiError> {
@@ -1148,9 +1192,23 @@ async fn confirmed_facilitated(
     amount: &str,
     response: &Value,
 ) -> Result<Value, ApiError> {
+    let read_price: u128 = amount.parse().map_err(|_| pending())?;
+    confirmed_record(app, authorization, index, amount, read_price, response).await
+}
+
+/// Checks a bridge answer against the vault receipt. `paid` is the transfer, `recorded`
+/// the read price in the vault. They differ only when one payment also carried a publish fee.
+async fn confirmed_record(
+    app: &App,
+    authorization: &Authorization,
+    index: u64,
+    paid: &str,
+    read_price: u128,
+    response: &Value,
+) -> Result<Value, ApiError> {
     if response["success"] != true
         || response["network"] != app.config.network
-        || response["amount"] != amount
+        || response["amount"] != paid
         || !response["payer"]
             .as_str()
             .is_some_and(|payer| payer.eq_ignore_ascii_case(&authorization.payer))
@@ -1188,8 +1246,10 @@ async fn confirmed_facilitated(
         payer_topic,
         app.config.pool.id,
     ]);
-    let amount: u128 = amount.parse().map_err(|_| pending())?;
-    let record_data = format!("0x{:064x}{index:064x}{amount:064x}", app.config.pool.epoch);
+    let record_data = format!(
+        "0x{:064x}{index:064x}{read_price:064x}",
+        app.config.pool.epoch
+    );
     let logs = receipt["logs"].as_array().ok_or_else(pending)?;
     let matches = |topics: &Value, data: &str| {
         logs.iter()
@@ -1210,7 +1270,7 @@ async fn confirmed_facilitated(
     Ok(json!({
         "success": true, "network": app.config.network,
         "transaction": transfer, "vaultTransaction": anchor,
-        "payer": authorization.payer, "amount": amount.to_string(),
+        "payer": authorization.payer, "amount": paid,
     }))
 }
 

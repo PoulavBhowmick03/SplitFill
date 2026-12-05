@@ -8,6 +8,11 @@
 //! The gateway holds no signing key. The settlement bridge checks the attestation,
 //! settles the fee and sends `register` and `startEpoch` with the operator key. Only
 //! then does the gateway add the pool to its catalog.
+//!
+//! A founder can also publish and read in one payment: `POST /v1/chat/completions` with
+//! `splitfill.publish` instead of a pool ID. One authorization of C + fee pays both. The
+//! bridge records the read in the vault for C as reader 1, after the pool is open, and
+//! the fee stays with the operator.
 
 use std::{
     collections::HashSet,
@@ -34,9 +39,9 @@ use tokio::sync::Mutex;
 
 use super::{Listing, Market, Publisher, add_listing, catalog_error};
 use crate::{
-    ApiError, Authorization, BoxError, Config, Hmac, QUOTE_TIMEOUT_SECONDS, Sha256, bad_request,
-    digest, encode, hash_pool_id, http_client, identity, parse_url, pending, pricing, unix_time,
-    valid_hex,
+    ApiError, App, Authorization, BoxError, Config, Hmac, QUOTE_TIMEOUT_SECONDS, Sha256,
+    bad_request, confirmed_record, digest, encode, founder_answer, hash_pool_id, http_client,
+    identity, parse_url, pending, pricing, read_question, unix_time, valid_hex,
 };
 
 /// Pasted text only. The gateway never fetches a URL for a publisher.
@@ -291,22 +296,24 @@ impl Attestation {
             .filter(|bytes| bytes.len() <= 2048)
             .ok_or_else(invalid)?;
         let attestation: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if !valid_hex(&attestation.publisher, 20)
-            || !valid_hex(&attestation.signature, 65)
-            || !attestation.content_hash.eq_ignore_ascii_case(content_hash)
+        attestation.check(content_hash, now).map(Some)
+    }
+
+    fn check(self, content_hash: &str, now: u64) -> Result<Self, ApiError> {
+        if !valid_hex(&self.publisher, 20)
+            || !valid_hex(&self.signature, 65)
+            || !self.content_hash.eq_ignore_ascii_case(content_hash)
         {
             return Err(bad_request(
                 "the attestation must name this document's content hash",
             ));
         }
-        if attestation.expires_at <= now
-            || attestation.expires_at > now.saturating_add(MAX_ATTESTATION_SECONDS)
-        {
+        if self.expires_at <= now || self.expires_at > now.saturating_add(MAX_ATTESTATION_SECONDS) {
             return Err(bad_request(
                 "the attestation must expire in the future and within one year",
             ));
         }
-        Ok(Some(attestation))
+        Ok(self)
     }
 
     fn wire(&self) -> Value {
@@ -389,18 +396,44 @@ fn fee_terms(
     document: &Document,
     deadline: u64,
 ) -> Result<Value, ApiError> {
-    let scope = format!(
-        "splitfill-publish:{}:{}:{deadline}",
-        document.id, publishing.fee
-    );
+    publish_terms(config, publishing, document, deadline, false)
+}
+
+/// The fee alone (kind "publish"), or with `with_read` one payment of C + fee for the
+/// fee and the founder's read as reader 1 (kind "publish_read"). The two parts are
+/// separate fields, so a client can check both before it signs the total.
+fn publish_terms(
+    config: &Config,
+    publishing: &Publishing,
+    document: &Document,
+    deadline: u64,
+    with_read: bool,
+) -> Result<Value, ApiError> {
+    let cost = config.pool.cost;
+    let scope = if with_read {
+        format!(
+            "splitfill-publish-read:{}:{cost}:{}:{deadline}",
+            document.id, publishing.fee
+        )
+    } else {
+        format!(
+            "splitfill-publish:{}:{}:{deadline}",
+            document.id, publishing.fee
+        )
+    };
     let mut mac =
         Hmac::<Sha256>::new_from_slice(config.salt_secret.as_bytes()).map_err(|_| pending())?;
     mac.update(scope.as_bytes());
     let tag = hex::encode(mac.finalize().into_bytes());
-    Ok(json!({
+    let amount = if with_read {
+        cost + publishing.fee
+    } else {
+        publishing.fee
+    };
+    let mut terms = json!({
         "scheme": "exact",
         "network": config.network,
-        "amount": publishing.fee.to_string(),
+        "amount": amount.to_string(),
         "asset": config.asset,
         "payTo": config.pay_to,
         "maxTimeoutSeconds": QUOTE_TIMEOUT_SECONDS,
@@ -417,7 +450,26 @@ fn fee_terms(
                 "quoteExpiresAt": deadline,
             },
         },
-    }))
+    });
+    if with_read {
+        let splitfill = &mut terms["extra"]["splitfill"];
+        splitfill["kind"] = json!("publish_read");
+        splitfill["index"] = json!("1");
+        splitfill["cost"] = json!(cost.to_string());
+        splitfill["fee"] = json!(publishing.fee.to_string());
+        splitfill["vault"] = json!(config.vault);
+    }
+    Ok(terms)
+}
+
+fn limits(publishing: &Publishing, published: usize) -> Value {
+    json!({
+        "published_pools": published,
+        "max_published_pools": publishing.max,
+        "seconds_between_publishes_per_wallet": publishing.interval,
+        "max_document_bytes": MAX_DOCUMENT_BYTES,
+        "models": publishing.models,
+    })
 }
 
 fn reply(status: StatusCode, body: Value) -> Response {
@@ -540,13 +592,7 @@ pub(super) async fn create(
                 "first_read_price": config.pool.cost.to_string(),
                 "quote_expires_at": deadline,
                 "attestation": attestation_template(config, &document.content_hash),
-                "limits": {
-                    "published_pools": published,
-                    "max_published_pools": publishing.max,
-                    "seconds_between_publishes_per_wallet": publishing.interval,
-                    "max_document_bytes": MAX_DOCUMENT_BYTES,
-                    "models": publishing.models,
-                },
+                "limits": limits(publishing, published),
                 "notice": NOTICE,
                 "next": "Sign the attestation, sign the fee authorization, and send both with \
                          the same body. Then buy your own read as reader 1 at the full prefill \
@@ -582,7 +628,14 @@ pub(super) async fn create(
             ));
         }
         // A retry after a lost response resumes the retained publish.
-        Some(_) => {}
+        Some(_) => {
+            if pending_job(&store, &payment.key)?.is_some_and(|job| job.read.is_some()) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "this payment publishes and reads; resend it to POST /v1/chat/completions",
+                ));
+            }
+        }
         None => {
             let offered =
                 payment.payload["accepted"]["extra"]["splitfill"]["quoteExpiresAt"].as_u64();
@@ -612,6 +665,8 @@ pub(super) async fn create(
                 name: verified_name(&headers, publishing, config, &payment.payer).await,
                 created_at: now,
                 result: None,
+                read: None,
+                request_hash: None,
             };
             store.execute(
                 "INSERT INTO publications(key, proof, payer, pool_id, created_at, status, job)
@@ -731,7 +786,7 @@ fn replay(
         return Ok(None);
     }
     let job: Job = serde_json::from_str(&job).map_err(catalog_error)?;
-    let Some(result) = job.result else {
+    let Some(result) = job.result.filter(|_| job.read.is_none()) else {
         return Ok(None);
     };
     published_response(
@@ -759,6 +814,43 @@ struct Job {
     /// The pool and transactions, once published, so a resent request gets the same 201.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
+    /// For one payment that publishes and reads: the question, as `{model, messages, max_tokens}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    read: Option<Value>,
+    /// Binds the paid question to the payment, as the read ledger does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_hash: Option<String>,
+}
+
+/// Reader 1 of a pool published and read in one payment, as the bridge reported it.
+pub(super) struct Founder {
+    authorization: Authorization,
+    request_hash: String,
+    paid: String,
+    outcome: Value,
+}
+
+impl Founder {
+    /// Check the vault receipt for reader 1 at price C, then put the read in the new
+    /// pool's ledger. Called before the pool is listed. Safe to call again.
+    pub(super) async fn record(&self, app: &App) -> Result<(), ApiError> {
+        let cost = app.config.pool.cost;
+        let mut settlement =
+            confirmed_record(app, &self.authorization, 1, &self.paid, cost, &self.outcome).await?;
+        settlement["readCost"] = json!(cost.to_string());
+        settlement["publishFee"] = self.outcome["publishFee"].clone();
+        let ledger = app.ledger.lock().await;
+        if ledger.record_founder(&self.authorization, &self.request_hash, cost, &settlement)? {
+            return Ok(());
+        }
+        match ledger.receipt(&self.authorization.key)? {
+            Some(receipt) if receipt.index == 1 => Ok(()),
+            _ => Err(ApiError(
+                StatusCode::CONFLICT,
+                "another reader is already recorded first in this pool",
+            )),
+        }
+    }
 }
 
 enum Outcome {
@@ -812,6 +904,15 @@ async fn attempt(
         return Ok(Outcome::Pending);
     }
     match outcome["settlementStatus"].as_str() {
+        Some("exists") => {
+            fail(store, &job.key)?;
+            return Ok(Outcome::Rejected(rejected(
+                StatusCode::CONFLICT,
+                "this document was registered on chain meanwhile; nothing was charged. \
+                 Ask again for the normal read quote",
+                None,
+            )));
+        }
         Some("rejected") => {
             fail(store, &job.key)?;
             return Ok(Outcome::Rejected(rejected(
@@ -837,16 +938,34 @@ async fn attempt(
     let (Some(fee_transaction), Some(epoch)) = (fee_transaction, epoch) else {
         return Ok(Outcome::Pending);
     };
+    let paid = publishing.fee + job.read.as_ref().map_or(0, |_| config.pool.cost);
     if outcome["success"] != true
         || outcome["network"] != config.network
-        || outcome["amount"] != publishing.fee.to_string()
+        || outcome["amount"] != paid.to_string()
         || !outcome["payer"]
             .as_str()
             .is_some_and(|payer| payer.eq_ignore_ascii_case(&job.payer))
     {
         return Ok(Outcome::Pending);
     }
-    let details = add_listing(
+    let founder = match (&job.read, &job.request_hash) {
+        (Some(_), Some(request_hash)) => {
+            if !outcome["vaultTransaction"]
+                .as_str()
+                .is_some_and(|hash| valid_hex(hash, 32))
+            {
+                return Ok(Outcome::Pending);
+            }
+            Some(Founder {
+                authorization: Authorization::from_payload(job.bridge["paymentPayload"].clone())?,
+                request_hash: request_hash.clone(),
+                paid: paid.to_string(),
+                outcome: outcome.clone(),
+            })
+        }
+        _ => None,
+    };
+    let listed = add_listing(
         market,
         Listing {
             model: job.model.clone(),
@@ -860,8 +979,15 @@ async fn attempt(
                 fee_transaction: fee_transaction.to_owned(),
             }),
         },
+        founder.as_ref(),
     )
-    .await?;
+    .await;
+    let details = match listed {
+        Ok(details) => details,
+        // The vault record or the registry is not confirmed yet. The job stays pending.
+        Err(error) if error.0 == StatusCode::SERVICE_UNAVAILABLE => return Ok(Outcome::Pending),
+        Err(error) => return Err(error),
+    };
     let mut finished = serde_json::to_value(job).map_err(catalog_error)?;
     finished["result"] = json!({"details": details, "outcome": outcome});
     store.execute(
@@ -904,7 +1030,18 @@ pub(super) fn resume_later(market: Arc<Market>, key: String) {
             };
             match attempt(&market, publishing, &mut store, &job).await {
                 Ok(Outcome::Pending) => {}
-                Ok(_) => break,
+                Ok(Outcome::Published { details, outcome }) => {
+                    drop(store);
+                    if job.read.is_some() {
+                        // Have the founder's answer ready for when it sends the request again.
+                        let result = json!({"details": details, "outcome": outcome});
+                        if let Err(error) = finish_read(&market, &job, &result).await {
+                            tracing::warn!(error = error.1, "founder answer not ready");
+                        }
+                    }
+                    break;
+                }
+                Ok(Outcome::Rejected(_)) => break,
                 Err(error) => tracing::warn!(error = error.1, "publish still pending"),
             }
         }
@@ -962,6 +1099,340 @@ async fn verified_name(
             tracing::warn!(%error, "ENS identity check unavailable");
             None
         })
+}
+
+/// `splitfill.publish` in a chat request: the document to publish, and the attestation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishSpec {
+    document: String,
+    model: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    attestation: Option<Attestation>,
+}
+
+/// `POST /v1/chat/completions` with `splitfill.publish`: publish a document and read it
+/// as reader 1 in one payment of C + fee. An existing pool answers with its normal quote
+/// and never charges the fee.
+pub(super) async fn publish_read(
+    market: Arc<Market>,
+    headers: HeaderMap,
+    body: Value,
+) -> Result<Response, ApiError> {
+    let publishing = market.publishing.as_ref().ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "publishing is turned off on this gateway",
+    ))?;
+    if headers.contains_key("x-splitfill-pool") || !body["splitfill"]["pool_id"].is_null() {
+        return Err(bad_request(
+            "send either splitfill.publish or a pool ID, not both",
+        ));
+    }
+    let spec: PublishSpec =
+        serde_json::from_value(body["splitfill"]["publish"].clone()).map_err(|_| {
+            bad_request("splitfill.publish must be {document, model, source?, attestation?}")
+        })?;
+    let config = &market.template;
+    let document = Document::from_request(
+        PublishRequest {
+            document: spec.document,
+            model: spec.model,
+            source: spec.source,
+        },
+        &publishing.models,
+    )?;
+    if body["model"] != document.model.as_str() {
+        return Err(bad_request(
+            "the request model must match splitfill.publish.model",
+        ));
+    }
+    let (question, max_tokens) = read_question(&body)?;
+    let read = json!({
+        "model": document.model,
+        "messages": [{"role": "user", "content": question}],
+        "max_tokens": max_tokens,
+    });
+    let request_hash = digest(read.to_string().as_bytes());
+    if publishing.blocked(&document.content_hash)? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this document is blocked on this gateway",
+        ));
+    }
+    let payment = if headers.contains_key("payment-signature") {
+        Some(Authorization::parse(&headers)?)
+    } else {
+        None
+    };
+    // A payment for the normal quote of an existing pool is a plain read.
+    let Some(payment) = payment.filter(|payment| {
+        payment.payload["accepted"]["extra"]["splitfill"]["kind"] == "publish_read"
+    }) else {
+        if market.select(&document.id, None).await.is_ok() {
+            return read_existing(&market, &document.id, headers, &read).await;
+        }
+        let store = publishing.store.lock().await;
+        let published = market.catalog.read().await.publishers.len();
+        let in_flight = in_flight(&store)?;
+        check_capacity(published, in_flight, publishing.max)?;
+        return read_quote(config, publishing, &document, published);
+    };
+
+    // Serialize publishes. Checks below stay true until this request finishes.
+    let mut store = publishing.store.lock().await;
+    let retained: Option<(String, String, String, String)> = store
+        .query_row(
+            "SELECT proof, status, pool_id, job FROM publications WHERE key = ?1",
+            params![payment.key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    match retained {
+        Some((proof, _, pool, _)) if proof != payment.proof || pool != document.id => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "payment already bound to another publish request",
+            ));
+        }
+        Some((_, status, _, job)) => {
+            let job: Job = serde_json::from_str(&job).map_err(catalog_error)?;
+            if job.request_hash.as_deref() != Some(request_hash.as_str()) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "payment already bound to another question",
+                ));
+            }
+            if status == "failed" {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "this authorization was rejected; request a new quote",
+                ));
+            }
+            if status == "published" {
+                drop(store);
+                let result = job.result.clone().ok_or_else(pending)?;
+                return finish_read(&market, &job, &result).await;
+            }
+            // Still pending: a retry after a lost response resumes the same publish.
+        }
+        None => {
+            if market.select(&document.id, None).await.is_ok() {
+                // Someone published this text after the quote. Nothing was charged:
+                // answer with the normal quote for the existing pool.
+                drop(store);
+                let mut headers = headers;
+                headers.remove("payment-signature");
+                return read_existing(&market, &document.id, headers, &read).await;
+            }
+            let now = unix_time()?;
+            let attestation = match spec.attestation {
+                Some(attestation) => Some(attestation.check(&document.content_hash, now)?),
+                None => Attestation::parse(&headers, &document.content_hash, now)?,
+            };
+            let attestation = check_publisher(attestation, &payment.payer)?;
+            let offered =
+                payment.payload["accepted"]["extra"]["splitfill"]["quoteExpiresAt"].as_u64();
+            let deadline = offered
+                .filter(|&expiry| now < expiry && expiry <= now + QUOTE_TIMEOUT_SECONDS)
+                .ok_or(ApiError(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "the publish quote expired; request a new one",
+                ))?;
+            let terms = publish_terms(config, publishing, &document, deadline, true)?;
+            check_fee(
+                &payment,
+                &terms,
+                config.pool.cost + publishing.fee,
+                &config.pay_to,
+            )?;
+            check_rate(&store, &payment.payer, now, publishing.interval)?;
+            let published = market.catalog.read().await.publishers.len();
+            check_capacity(published, in_flight(&store)?, publishing.max)?;
+            let job = Job {
+                key: payment.key.clone(),
+                payer: payment.payer.clone(),
+                bridge: json!({
+                    "x402Version": 2,
+                    "paymentPayload": payment.payload,
+                    "paymentRequirements": payment.payload["accepted"],
+                    "attestation": attestation.wire(),
+                    "uri": format!("{}/{}/document", publishing.pools_url(), document.id),
+                }),
+                model: document.model.clone(),
+                document: document.text.clone(),
+                source: document.source.clone(),
+                name: verified_name(&headers, publishing, config, &payment.payer).await,
+                created_at: now,
+                result: None,
+                read: Some(read.clone()),
+                request_hash: Some(request_hash.clone()),
+            };
+            store.execute(
+                "INSERT INTO publications(key, proof, payer, pool_id, created_at, status, job)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+                params![
+                    payment.key,
+                    payment.proof,
+                    payment.payer,
+                    document.id,
+                    now as i64,
+                    serde_json::to_string(&job).map_err(catalog_error)?
+                ],
+            )?;
+        }
+    }
+
+    let job = pending_job(&store, &payment.key)?.ok_or_else(pending)?;
+    match attempt(&market, publishing, &mut store, &job).await? {
+        Outcome::Rejected(response) => Ok(response),
+        Outcome::Pending => {
+            drop(store);
+            resume_later(market.clone(), job.key);
+            Ok(reply(
+                StatusCode::ACCEPTED,
+                json!({
+                    "status": "confirming",
+                    "pool_id": document.id,
+                    "next": "The payment, the registration or the vault record is still \
+                             confirming. The gateway finishes this on its own. Send the same \
+                             signed request again in a few seconds for your answer. Do not \
+                             sign a new payment.",
+                }),
+            ))
+        }
+        Outcome::Published { details, outcome } => {
+            drop(store);
+            let result = json!({"details": details, "outcome": outcome});
+            finish_read(&market, &job, &result).await
+        }
+    }
+}
+
+fn in_flight(store: &Connection) -> Result<usize, ApiError> {
+    Ok(store.query_row(
+        "SELECT COUNT(*) FROM publications WHERE status = 'pending'",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// The normal read for a pool that already exists: a quote for reader n, or a paid read.
+async fn read_existing(
+    market: &Arc<Market>,
+    id: &str,
+    headers: HeaderMap,
+    read: &Value,
+) -> Result<Response, ApiError> {
+    let mut body = read.clone();
+    body["splitfill"] = json!({"pool_id": id});
+    super::read(State(market.clone()), headers, Json(body)).await
+}
+
+/// 402 for one payment of C + fee that publishes the document and reads it as reader 1.
+fn read_quote(
+    config: &Config,
+    publishing: &Publishing,
+    document: &Document,
+    published: usize,
+) -> Result<Response, ApiError> {
+    let deadline = unix_time()?.saturating_add(QUOTE_TIMEOUT_SECONDS);
+    let terms = publish_terms(config, publishing, document, deadline, true)?;
+    let total = config.pool.cost + publishing.fee;
+    let payment = json!({
+        "x402Version": 2,
+        "error": "PAYMENT-SIGNATURE required with current terms",
+        "resource": {
+            "url": config.resource.as_str(),
+            "description": "SplitFill publish fee and first read",
+            "mimeType": "application/json",
+        },
+        "accepts": [terms],
+    });
+    let mut attestation = attestation_template(config, &document.content_hash);
+    attestation["body_field"] = json!("splitfill.publish.attestation");
+    let mut response = reply(
+        StatusCode::PAYMENT_REQUIRED,
+        json!({
+            "status": "payment_required",
+            "kind": "publish_read",
+            "pool_id": document.id,
+            "content_hash": document.content_hash,
+            "model": document.model,
+            "epoch": 1,
+            "n_next": 1,
+            "standalone_prefix_price": config.pool.cost.to_string(),
+            "prefix_price": config.pool.cost.to_string(),
+            "publish_fee": publishing.fee.to_string(),
+            "max_amount": total.to_string(),
+            "authorization_ttl_seconds": QUOTE_TIMEOUT_SECONDS,
+            "quote_expires_at": deadline,
+            "attestation": attestation,
+            "limits": limits(publishing, published),
+            "notice": NOTICE,
+            "next": "Sign the attestation and one authorization for max_amount: your read as \
+                     reader 1 at the full prefill price plus the publish fee. Send the same body \
+                     again with the attestation in splitfill.publish.attestation and the \
+                     authorization in PAYMENT-SIGNATURE.",
+        }),
+    );
+    response
+        .headers_mut()
+        .insert("payment-required", encode(&payment)?);
+    Ok(response)
+}
+
+/// The founder's answer, with the receipt for the one payment. Runs the inference once;
+/// a resent request gets the stored answer.
+async fn finish_read(market: &Market, job: &Job, result: &Value) -> Result<Response, ApiError> {
+    let read = job.read.as_ref().ok_or_else(pending)?;
+    let outcome = &result["outcome"];
+    let id = result["details"]["pool_id"]
+        .as_str()
+        .ok_or_else(pending)?
+        .to_owned();
+    let app = market.select(&id, outcome["epoch"].as_u64()).await?;
+    let receipt = {
+        let ledger = app.ledger.lock().await;
+        let receipt = ledger.receipt(&job.key)?.ok_or_else(pending)?;
+        if !receipt.output.is_null() {
+            receipt
+        } else {
+            match founder_answer(&app, read, &job.key).await {
+                Ok(output) => {
+                    ledger.fill_output(&job.key, &output)?;
+                    ledger.receipt(&job.key)?.ok_or_else(pending)?
+                }
+                Err(error) => {
+                    tracing::warn!(error = error.1, "founder inference failed");
+                    return Ok(rejected(
+                        StatusCode::BAD_GATEWAY,
+                        "your read is paid and recorded as reader 1, but the answer failed; \
+                         send the same signed request again for it, you will not be charged again",
+                        Some(&id),
+                    ));
+                }
+            }
+        }
+    };
+    let mut output = receipt.output;
+    output["splitfill"]["published"] = json!({
+        "pool": result["details"],
+        "publish_fee": outcome["publishFee"],
+        "transactions": {
+            "payment": outcome["transaction"],
+            "register": outcome["registerTransaction"],
+            "epoch": outcome["epochTransaction"],
+            "vault": outcome["vaultTransaction"],
+        },
+        "notice": NOTICE,
+    });
+    let mut response = reply(StatusCode::OK, output);
+    response
+        .headers_mut()
+        .insert("payment-response", encode(&receipt.settlement)?);
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -1166,6 +1637,195 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert!(check_publisher(None, &payer).is_err());
+    }
+
+    const COST: u128 = 100_000;
+    const FEE: u128 = 10_000;
+
+    fn config(database: PathBuf) -> Config {
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        Config {
+            pool: crate::Pool::new("splitfill-a".into(), b"secret", COST).unwrap(),
+            database,
+            upstream: url.clone(),
+            upstream_key: None,
+            facilitator: url.clone(),
+            rpc: url.clone(),
+            vault: format!("0x{}", "33".repeat(20)),
+            resource: url.join("v1/chat/completions").unwrap(),
+            network: "eip155:84532".into(),
+            facilitated: true,
+            asset: format!("0x{}", "11".repeat(20)),
+            pay_to: format!("0x{}", "22".repeat(20)),
+            token_name: "USDC".into(),
+            token_version: "2".into(),
+            discovery_delay: 0,
+            kv_events: None,
+            kv_topic: String::new(),
+            fee_initial: 0,
+            fee_interval: 1,
+            rent_initial: None,
+            salt_secret: "secret".into(),
+            registry: None,
+            ens_verifier: None,
+        }
+    }
+
+    fn publishing() -> Publishing {
+        let store = Connection::open_in_memory().unwrap();
+        init_store(&store).unwrap();
+        Publishing {
+            fee: FEE,
+            max: 2,
+            interval: 3600,
+            models: vec!["splitfill-a".into()],
+            blocklist: None,
+            public: Url::parse("https://example.org/").unwrap(),
+            client: http_client(None).unwrap(),
+            identity: Arc::new(identity::NoIdentity),
+            store: Mutex::new(store),
+            resuming: StdMutex::new(HashSet::new()),
+        }
+    }
+
+    fn doc(text: &str) -> Document {
+        Document::from_request(request(text, "splitfill-a"), &["splitfill-a".to_owned()]).unwrap()
+    }
+
+    #[test]
+    fn one_payment_asks_for_cost_plus_fee_and_names_both_parts() {
+        let config = config(PathBuf::new());
+        let publishing = publishing();
+        let document = doc("A public text.");
+        let terms = publish_terms(&config, &publishing, &document, 1060, true).unwrap();
+        let splitfill = &terms["extra"]["splitfill"];
+        assert_eq!(terms["amount"], (COST + FEE).to_string());
+        assert_eq!(splitfill["kind"], "publish_read");
+        assert_eq!(splitfill["cost"], COST.to_string());
+        assert_eq!(splitfill["fee"], FEE.to_string());
+        assert_eq!(splitfill["index"], "1");
+        assert_eq!(splitfill["vault"], config.vault);
+        assert_eq!(splitfill["contentHash"], document.content_hash);
+        assert_eq!(splitfill["poolId"], document.id);
+        // The fee alone keeps its stage 1 terms, under a different nonce prefix.
+        let fee_only = fee_terms(&config, &publishing, &document, 1060).unwrap();
+        assert_eq!(fee_only["amount"], FEE.to_string());
+        assert_eq!(fee_only["extra"]["splitfill"]["kind"], "publish");
+        assert!(fee_only["extra"]["splitfill"].get("cost").is_none());
+        assert_ne!(
+            splitfill["noncePrefix"],
+            fee_only["extra"]["splitfill"]["noncePrefix"]
+        );
+    }
+
+    fn signed(terms: &Value, value: u128) -> Authorization {
+        let prefix = terms["extra"]["splitfill"]["noncePrefix"].as_str().unwrap();
+        fee_payment(terms, Some(&value.to_string()), prefix)
+    }
+
+    #[test]
+    fn one_payment_must_be_exactly_cost_plus_fee() {
+        let config = config(PathBuf::new());
+        let publishing = publishing();
+        let document = doc("A public text.");
+        let terms = publish_terms(&config, &publishing, &document, 1060, true).unwrap();
+        let check = |payment: &Authorization| {
+            check_fee(payment, &terms, COST + FEE, &config.pay_to).map_err(|error| error.0)
+        };
+        assert!(check(&signed(&terms, COST + FEE)).is_ok());
+        // The fee part too low or too high, or the read without the fee.
+        for value in [COST + FEE - 1, COST + FEE + 1, COST, FEE] {
+            assert_eq!(
+                check(&signed(&terms, value)),
+                Err(StatusCode::PAYMENT_REQUIRED)
+            );
+        }
+        // Terms with a different C, or for another document, are not the quote.
+        let mut cheaper = terms.clone();
+        cheaper["extra"]["splitfill"]["cost"] = json!((COST - 1).to_string());
+        cheaper["amount"] = json!((COST - 1 + FEE).to_string());
+        assert!(check(&signed(&cheaper, COST - 1 + FEE)).is_err());
+        let other = doc("Another public text.");
+        let elsewhere = publish_terms(&config, &publishing, &other, 1060, true).unwrap();
+        assert!(check(&signed(&elsewhere, COST + FEE)).is_err());
+        // A stage 1 fee authorization is not a publish and read payment.
+        let fee_only = fee_terms(&config, &publishing, &document, 1060).unwrap();
+        assert!(check(&signed(&fee_only, FEE)).is_err());
+    }
+
+    #[test]
+    fn one_payment_attestation_must_name_the_document() {
+        let document = doc("A public text.");
+        let mut value = attestation(2_000);
+        value["contentHash"] = json!(document.content_hash);
+        let parsed: Attestation = serde_json::from_value(value.clone()).unwrap();
+        assert!(parsed.check(&document.content_hash, 1_000).is_ok());
+        let parsed: Attestation = serde_json::from_value(value.clone()).unwrap();
+        let other = document_hash("Another public text.");
+        assert!(parsed.check(&other, 1_000).is_err());
+        // Expired.
+        let parsed: Attestation = serde_json::from_value(value).unwrap();
+        assert!(parsed.check(&document.content_hash, 2_000).is_err());
+    }
+
+    fn document_hash(text: &str) -> String {
+        format!("0x{}", digest(text.as_bytes()))
+    }
+
+    #[test]
+    fn a_stage_one_read_still_pays_exactly_ceil_c_over_n() {
+        let config = config(PathBuf::new());
+        for (index, price) in [(1, COST), (2, 50_000), (3, 33_334)] {
+            let amount = pricing::payment(COST, index).unwrap();
+            assert_eq!(amount, price);
+            let terms = crate::terms(&config, index, amount, None).unwrap();
+            assert_eq!(terms["amount"], price.to_string());
+            assert!(terms["extra"]["splitfill"].get("kind").is_none());
+            assert!(terms["extra"]["splitfill"].get("fee").is_none());
+        }
+    }
+
+    #[test]
+    fn founder_is_reader_one_in_the_ledger_before_anyone_else() {
+        let path = std::env::temp_dir().join(format!(
+            "splitfill-founder-{}-{}.sqlite3",
+            std::process::id(),
+            unix_time().unwrap()
+        ));
+        let _ = fs::remove_file(&path);
+        let config = config(path.clone());
+        let ledger = crate::Ledger::open(&path, &config).unwrap();
+        let prefix = format!("0x{}", "ee".repeat(16));
+        let terms = json!({"extra": {"splitfill": {"noncePrefix": prefix}}});
+        let founder = signed(&terms, COST + FEE);
+        let settlement = json!({"success": true, "amount": (COST + FEE).to_string()});
+        assert!(
+            ledger
+                .record_founder(&founder, "hash", COST, &settlement)
+                .unwrap()
+        );
+        // The next reader is quoted as reader 2 at once, before the answer exists.
+        assert_eq!(ledger.readers().unwrap(), 1);
+        let receipt = ledger.receipt(&founder.key).unwrap().unwrap();
+        assert_eq!((receipt.index, receipt.amount), (1, COST));
+        assert!(receipt.output.is_null());
+        // Recording again does nothing. The answer is stored once.
+        assert!(
+            !ledger
+                .record_founder(&founder, "hash", COST, &settlement)
+                .unwrap()
+        );
+        ledger
+            .fill_output(&founder.key, &json!({"answer": 1}))
+            .unwrap();
+        ledger
+            .fill_output(&founder.key, &json!({"answer": 2}))
+            .unwrap();
+        let receipt = ledger.receipt(&founder.key).unwrap().unwrap();
+        assert_eq!(receipt.output["answer"], 1);
+        assert_eq!(receipt.settlement["amount"], (COST + FEE).to_string());
+        drop(ledger);
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

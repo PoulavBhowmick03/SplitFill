@@ -2,6 +2,7 @@
 
 from .canonical import TEMPLATE_VERSION, canonical_document, canonical_messages, pool_id
 from .client import (
+    DEFAULT_MAX_PUBLISH_FEE,
     Client,
     PaymentPolicy,
     PendingOperation,
@@ -12,6 +13,7 @@ from .client import (
 )
 
 __all__ = [
+    "DEFAULT_MAX_PUBLISH_FEE",
     "Client",
     "PaymentPolicy",
     "PendingOperation",

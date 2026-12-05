@@ -26,7 +26,7 @@
     "/v1/chat/completions": {
       "post": {
         "summary": "Ask one question about a pooled document",
-        "description": "One non-streaming question. Without PAYMENT-SIGNATURE the gateway answers 402 with an exact x402 v2 quote in the PAYMENT-REQUIRED header (base64 JSON). With a signature the gateway settles, answers, and returns a PAYMENT-RESPONSE receipt header. The gateway overwrites cache_salt and priority, and strips kv_transfer_params. Do not send them.",
+        "description": "One non-streaming question. Without PAYMENT-SIGNATURE the gateway answers 402 with an exact x402 v2 quote in the PAYMENT-REQUIRED header (base64 JSON). With a signature the gateway settles, answers, and returns a PAYMENT-RESPONSE receipt header. The gateway overwrites cache_salt and priority, and strips kv_transfer_params. Do not send them. With splitfill.publish instead of a pool ID (market mode, publishing on), the request publishes the document and reads it as reader 1 in one payment of C + fee: the 402 option carries extra.splitfill.kind publish_read with cost and fee as separate fields, the vault records the read at C, and the fee stays with the operator. An existing pool answers with its normal quote.",
         "operationId": "ask",
         "parameters": [
           {
@@ -119,6 +119,54 @@
                     "properties": {
                       "pool_id": {
                         "type": "string"
+                      },
+                      "publish": {
+                        "type": "object",
+                        "description": "Publish and read in one payment. Send instead of a pool ID. model must equal the request model.",
+                        "required": [
+                          "document",
+                          "model"
+                        ],
+                        "properties": {
+                          "document": {
+                            "type": "string",
+                            "maxLength": 16384,
+                            "description": "Pasted public text. Never fetched from a URL."
+                          },
+                          "model": {
+                            "type": "string",
+                            "description": "Must be on the gateway's publish allowlist."
+                          },
+                          "source": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "description": "Optional one-line label. Never fetched or checked."
+                          },
+                          "attestation": {
+                            "type": "object",
+                            "description": "The payer's EIP-712 Publish statement, required with PAYMENT-SIGNATURE. May instead be sent base64-encoded in X-SplitFill-Attestation.",
+                            "required": [
+                              "publisher",
+                              "contentHash",
+                              "expiresAt",
+                              "signature"
+                            ],
+                            "properties": {
+                              "publisher": {
+                                "type": "string"
+                              },
+                              "contentHash": {
+                                "type": "string"
+                              },
+                              "expiresAt": {
+                                "type": "integer"
+                              },
+                              "signature": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
                       }
                     }
                   }
@@ -164,7 +212,7 @@
             }
           },
           "202": {
-            "description": "Settlement is confirming. Poll status_url with the original PAYMENT-SIGNATURE.",
+            "description": "Settlement is confirming. Poll status_url with the original PAYMENT-SIGNATURE. For splitfill.publish: the publish is still confirming. Resend the same signed request for the answer. Do not sign a new payment.",
             "content": {
               "application/json": {
                 "schema": {
@@ -198,13 +246,22 @@
             "description": "Unknown pool."
           },
           "409": {
-            "description": "The authorization expired without a settled transfer. Nothing was paid. Request a new quote."
+            "description": "The authorization expired without a settled transfer. Nothing was paid. Request a new quote. For splitfill.publish, also: the gateway holds its maximum of user-published pools, or the payment is bound to another publish request."
           },
           "410": {
             "description": "The pool is exhausted and takes no new reads."
           },
           "503": {
             "description": "The settlement outcome is not known yet. Keep the original signed read and retry it. Do not pay again."
+          },
+          "502": {
+            "description": "For splitfill.publish: the read is paid and recorded as reader 1, but the answer failed. Resend the same signed request. It is not charged again."
+          },
+          "403": {
+            "description": "Publishing is off, or the document is on the blocklist (splitfill.publish)."
+          },
+          "429": {
+            "description": "This wallet published recently (splitfill.publish)."
           }
         },
         "security": [

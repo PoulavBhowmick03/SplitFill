@@ -163,9 +163,13 @@ curl -s https://www.splitfill.xyz/mcp -H 'content-type: application/json' \
 If nobody has asked about your document yet, you can open its pool. You publish and read first, at the full price. Later readers pay less and you earn rebates.
 
 1. **Add the text.** On `/publish` you can upload a text file, read a link, or paste the text. Your browser reads the file or the link. SplitFill never fetches a URL for you, and some sites block browsers from reading them. PDFs do not work yet. The text is at most 16 KB.
-2. **Check it.** The page shows the content hash, computed in your browser, and the fee. Checking is free.
-3. **Sign.** You sign a statement that the text is public and you may publish it, and the fee authorization (0.01 test USDC).
-4. **Read first.** After the pool opens you buy your own read as reader 1 at the full price.
+2. **Ask your question and check it.** The page shows the content hash, computed in your browser, the fee and the price of your first read. Checking is free.
+3. **Sign.** You sign a statement that the text is public and you may publish it. Then you sign one payment of the full prefill price plus the fee (0.01 test USDC). The vault records your read at the full price, and the fee goes to the operator.
+4. **Read the answer.** The page opens the new pool in `/market` with your answer. You are reader 1.
+
+A gateway without one-payment publishing answers `404` to that request. Then the page and the SDK pay the fee alone, wait for the pool, and buy the read as reader 1 in a second payment.
+
+Over the API: `POST /v1/chat/completions` with your question and `splitfill.publish` = `{document, model, source?}` instead of a pool ID. The `402` option has `extra.splitfill.kind` = `publish_read`, with `cost` and `fee` as separate fields that add up to `amount`. Sign the attestation, put it in `splitfill.publish.attestation`, and send the same body with `PAYMENT-SIGNATURE`. A `202` means confirming: send the same signed request again, and never sign a new payment. If the pool already exists you get its normal quote and pay no fee.
 
 The pool is labelled `published_by` with `reviewed: false`. Nothing checks that a document is public, and anyone can read its full text at `/v1/pools/{id}/document`. Only publish text that is public.
 
@@ -214,7 +218,7 @@ Registration sends about a dozen Sepolia transactions in turn, so the reply can 
 | `GET /v1/pools` | List pools. Filter with `?model=` and `?content_hash=`. Reader counts are bucketed. |
 | `GET /v1/pools/{id}` | One pool's metadata |
 | `GET /v1/pools/{id}/document` | The public text the pool answers from, with its hash |
-| `POST /v1/chat/completions` | One question. Send `X-SplitFill-Pool`. Unpaid requests get a `402` quote. Paid requests send `PAYMENT-SIGNATURE`. |
+| `POST /v1/chat/completions` | One question. Send `X-SplitFill-Pool`. Unpaid requests get a `402` quote. Paid requests send `PAYMENT-SIGNATURE`. With `splitfill.publish` instead of a pool ID, it publishes and reads in one payment of C + fee. |
 | `GET /v1/pools/{id}/operations/{epoch}/{operation}` | Poll a read you started with `Prefer: respond-async` |
 | `GET /v1/pools/{id}/rebate` | Cumulative entitlement. Send the original `PAYMENT-SIGNATURE`. |
 | `GET /v1/fees?blocks=N` | Recent cache utilization and the next base fee |

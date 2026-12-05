@@ -197,7 +197,7 @@ class Server:
             listed.append(
                 {
                     "name": "read_or_create",
-                    "description": "Ask one question about public text. If the gateway has no pool for it, pay the publish fee, sign that the text is public, and read first at the full price. The gateway must be an ENS name. Spends at most max_amount USDC base units in total, fee included, and never more than the session cap.",
+                    "description": "Ask one question about public text. If the gateway has no pool for it, sign that the text is public, pay the publish fee and read first at the full price C. When the gateway offers it, the fee and the read are one payment of C + fee. The fee is at most 10000 base units. The gateway must be an ENS name. Spends at most max_amount USDC base units in total, fee included, and never more than the session cap.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {

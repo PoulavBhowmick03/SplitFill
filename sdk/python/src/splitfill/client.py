@@ -49,6 +49,14 @@ class SettlementUnknown(RuntimeError):
     """Retain the original signed read and reconcile its outcome before paying again."""
 
 
+# The highest publish fee read_or_create pays unless the caller sets max_fee: 0.01 USDC.
+DEFAULT_MAX_PUBLISH_FEE = 10_000
+
+
+class _NoSinglePayment(Exception):
+    """The gateway does not offer one payment for publish and read. Nothing was signed."""
+
+
 class Pool(BaseModel):
     pool_id: Hash
     model: str
@@ -383,6 +391,7 @@ class Client:
         attestation_seconds: int = 30 * 24 * 3600,
         wait_seconds: float = 90,
         sleep: Callable[[float], None] = time.sleep,
+        max_fee: int | None = None,
     ) -> Publication:
         """Open a pool for public text: pay the publish fee once, or find it exists.
 
@@ -416,24 +425,17 @@ class Client:
                 or scope.get("model") != model
             ):
                 raise ProtocolError("publish quote names another document")
-        proof, payer, terms = self._authorize(
-            challenge, policy, private_key, policy.max_amount, kind="publish"
+        limit = (
+            policy.max_amount if max_fee is None else min(max_fee, policy.max_amount)
         )
-        expires_at = int(self._clock()) + attestation_seconds
-        signed = Account.sign_typed_data(
-            private_key,
-            full_message=publish_typed_data(
-                policy.chain_id, content, payer, expires_at
-            ),
+        proof, payer, terms = self._authorize(
+            challenge, policy, private_key, limit, kind="publish"
         )
         attestation = base64.b64encode(
             json.dumps(
-                {
-                    "publisher": payer,
-                    "contentHash": content,
-                    "expiresAt": expires_at,
-                    "signature": "0x" + signed.signature.hex(),
-                }
+                self._attestation(
+                    policy, private_key, content, payer, attestation_seconds
+                )
             ).encode()
         ).decode()
         headers = {"PAYMENT-SIGNATURE": proof, "X-SplitFill-Attestation": attestation}
@@ -481,6 +483,167 @@ class Client:
                 )
             sleep(3)
 
+    def _attestation(
+        self,
+        policy: PaymentPolicy,
+        private_key: bytes | str,
+        content: str,
+        payer: str,
+        seconds: int,
+    ) -> dict:
+        """The publisher's signed statement, built from the text, never from the gateway."""
+        expires_at = int(self._clock()) + seconds
+        signed = Account.sign_typed_data(
+            private_key,
+            full_message=publish_typed_data(
+                policy.chain_id, content, payer, expires_at
+            ),
+        )
+        return {
+            "publisher": payer,
+            "contentHash": content,
+            "expiresAt": expires_at,
+            "signature": "0x" + signed.signature.hex(),
+        }
+
+    def _publish_read(
+        self,
+        document: str,
+        model: str,
+        question: str,
+        policy: PaymentPolicy,
+        private_key: bytes | str,
+        *,
+        source: str | None,
+        max_tokens: int,
+        max_fee: int,
+        wait_seconds: float,
+        sleep: Callable[[float], None],
+    ) -> dict | None:
+        """Publish and read as reader 1 in one payment of C + fee.
+
+        Raises _NoSinglePayment if the gateway does not offer it, and returns None if
+        the pool exists after all. Nothing is signed in either case.
+        """
+        canonical = canonical_document(document)
+        content = content_hash(canonical)
+        expected = pool_id_from_hash(model, content)
+        spec = {"document": canonical, "model": model}
+        if source is not None:
+            spec["source"] = source
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": question}],
+            "max_tokens": max_tokens,
+            "splitfill": {"publish": spec},
+        }
+        response = self._http.post(self._endpoint, json=body)
+        if response.status_code in (404, 405):
+            # A gateway from before one-payment publishing has no such route.
+            raise _NoSinglePayment
+        if response.status_code != 402:
+            raise ProtocolError(
+                f"expected a publish and read quote, received HTTP "
+                f"{response.status_code}: {_detail(response)}"
+            )
+        challenge = _wire(response, "PAYMENT-REQUIRED", Challenge)
+        if challenge.resource.get("url") != self._endpoint:
+            raise ProtocolError("quote resource URL differs from the request URL")
+        options = [
+            option
+            for option in challenge.accepts
+            if (option.extra.get("splitfill") or {}).get("kind") == "publish_read"
+        ]
+        if not options:
+            # The pool appeared meanwhile: this is the normal quote for reader n.
+            return None
+        for option in options:
+            scope = option.extra["splitfill"]
+            try:
+                cost, fee = int(scope["cost"]), int(scope["fee"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ProtocolError(
+                    "publish and read quote omits its cost or fee"
+                ) from error
+            if (
+                str(scope.get("poolId", "")).lower() != expected
+                or str(scope.get("contentHash", "")).lower() != content
+                or scope.get("model") != model
+                or str(scope.get("index")) != "1"
+            ):
+                raise ProtocolError("publish and read quote names another document")
+            if cost < 1 or fee < 1 or cost + fee != int(option.amount):
+                raise ProtocolError("publish and read quote does not add up to C + fee")
+            if fee > max_fee:
+                raise ProtocolError(
+                    f"publish fee {fee} is above the approved ceiling {max_fee}"
+                )
+        proof, payer, terms = self._authorize(
+            challenge, policy, private_key, policy.max_amount, kind="publish_read"
+        )
+        total = int(terms.amount)
+        fee = int(terms.extra["splitfill"]["fee"])
+        signed_body = json.loads(json.dumps(body))
+        signed_body["splitfill"]["publish"]["attestation"] = self._attestation(
+            policy, private_key, content, payer, 30 * 24 * 3600
+        )
+        headers = {"PAYMENT-SIGNATURE": proof}
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            # Resending the same signed request resumes it. It never charges twice.
+            try:
+                response = self._http.post(
+                    self._endpoint, json=signed_body, headers=headers
+                )
+            except httpx.TransportError:
+                response = None
+            if response is not None and response.status_code == 200:
+                break
+            if response is not None and response.status_code == 402:
+                # Someone published the text after our quote. The gateway answered with
+                # the normal quote before charging anything.
+                return None
+            if response is not None and response.status_code not in (202, 502, 503):
+                raise ProtocolError(
+                    f"publish and read refused with HTTP {response.status_code}: "
+                    f"{_detail(response)}"
+                )
+            if time.monotonic() + 3 > deadline:
+                raise SettlementUnknown(
+                    "one payment for publish and read is signed but not finished; "
+                    "resend the same request later instead of paying again"
+                )
+            sleep(3)
+        try:
+            receipt = _wire(response, "PAYMENT-RESPONSE", Receipt)
+            output = response.json()
+        except (ProtocolError, ValueError) as error:
+            raise SettlementUnknown("gateway returned an invalid receipt") from error
+        if (
+            receipt.network != terms.network
+            or receipt.payer.lower() != payer.lower()
+            or receipt.amount is None
+            or int(receipt.amount) != total
+            or not isinstance(output, dict)
+            or str((output.get("splitfill") or {}).get("pool_id", "")).lower()
+            != expected
+        ):
+            raise SettlementUnknown("receipt does not match the signed payment")
+        splitfill = output["splitfill"]
+        published = splitfill.get("published") or {}
+        return {
+            "pool_id": expected,
+            "published": True,
+            "single_payment": True,
+            "publish_fee": fee,
+            "publish_transactions": published.get("transactions"),
+            "read_paid": total - fee,
+            "spent": total,
+            "answer": output["choices"][0]["message"]["content"],
+            "receipt": receipt,
+            "splitfill": splitfill,
+        }
+
     def _existing(self, response: httpx.Response, expected: str) -> "Publication":
         data = response.json()
         if (
@@ -509,13 +672,37 @@ class Client:
         max_tokens: int = 128,
         wait_seconds: float = 90,
         sleep: Callable[[float], None] = time.sleep,
+        max_fee: int = DEFAULT_MAX_PUBLISH_FEE,
     ) -> dict:
         """Look up the text, publish it if it is new, then buy one read.
 
         policy.max_amount bounds everything this call spends: the publish fee
         plus the read. A founder reads first, so it pays the full prefill price.
+        The fee is at most max_fee. If the gateway offers it, the fee and the read
+        are one payment of C + fee; otherwise the fee and the read are paid apart.
         """
         pool = self.find_pool(document, model=model)
+        if pool is None:
+            try:
+                done = self._publish_read(
+                    document,
+                    model,
+                    question,
+                    policy,
+                    private_key,
+                    source=source,
+                    max_tokens=max_tokens,
+                    max_fee=max_fee,
+                    wait_seconds=wait_seconds,
+                    sleep=sleep,
+                )
+            except _NoSinglePayment:
+                done = None
+            else:
+                if done is not None:
+                    return done
+                # The pool exists after all. Read it as reader n, with no fee.
+                pool = self.find_pool(document, model=model)
         publication: Publication | None = None
         spent = 0
         if pool is None:
@@ -527,6 +714,7 @@ class Client:
                 source=source,
                 wait_seconds=wait_seconds,
                 sleep=sleep,
+                max_fee=max_fee,
             )
             spent = publication.fee_signed
             pool_id = publication.pool_id
@@ -571,6 +759,7 @@ class Client:
         return {
             "pool_id": pool_id,
             "published": publication is not None and publication.created,
+            "single_payment": False,
             "publish_fee": publication.fee_signed if publication else 0,
             "publish_transactions": publication.transactions if publication else None,
             "read_paid": signed.amount,

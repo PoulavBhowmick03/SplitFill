@@ -146,7 +146,11 @@ class Payment:
 
 @dataclass(frozen=True)
 class Publication:
-    """A paid request to register and open a new pool. The fee is not a pool read."""
+    """A paid request to register and open a new pool.
+
+    Kind "publish" pays the fee alone. Kind "publish_read" pays C + fee in one transfer:
+    the fee stays with the operator and the read is recorded in the vault for C, as reader 1.
+    """
 
     request: dict
     payer: str
@@ -157,6 +161,8 @@ class Publication:
     content_hash: str
     model: str
     uri: str
+    # The prefill price C of the founder's read, for kind "publish_read". None for "publish".
+    read_cost: int | None = None
 
     @property
     def key(self) -> str:
@@ -184,11 +190,23 @@ class Publication:
             raise ValueError("invalid model")
         pool = hex_bytes(metadata["poolId"], 32).lower()
         amount = decimal(auth["value"], 128)
+        kind = metadata.get("kind")
+        read_cost = None
+        if kind == "publish_read":
+            # One payment for the fee and the first read. Both parts must be exact.
+            read_cost = decimal(metadata["cost"], 128)
+            if (
+                read_cost != settings.cost
+                or decimal(metadata["fee"], 128) != settings.publish_fee
+                or metadata["vault"].lower() != settings.vault.lower()
+            ):
+                raise ValueError("payment terms do not match the read cost and fee")
+        expected = settings.publish_fee + (read_cost or 0)
         if (
             body["x402Version"] != 2
             or payload["x402Version"] != 2
             or payload["accepted"] != terms
-            or metadata.get("kind") != "publish"
+            or kind not in ("publish", "publish_read")
             or pool != publish_pool_id(model, content_hash)
             or terms["scheme"] != "exact"
             or terms["network"] != settings.network
@@ -197,7 +215,7 @@ class Publication:
             or terms["payTo"].lower() != operator.lower()
             or auth["to"].lower() != operator.lower()
             or amount != decimal(terms["amount"], 128)
-            or amount != settings.publish_fee
+            or amount != expected
         ):
             raise ValueError("payment terms do not match the publish fee")
         hex_bytes(payload["payload"]["signature"], 65)
@@ -246,6 +264,20 @@ class Publication:
             content_hash,
             model,
             uri,
+            read_cost,
+        )
+
+    def founder_read(self, epoch: int) -> Payment:
+        """The founder's read as reader 1. It shares the publish journal row and key."""
+        return Payment(
+            self.request,
+            self.payer,
+            self.nonce,
+            self.amount,
+            self.valid_before,
+            1,
+            self.pool,
+            epoch,
         )
 
 
@@ -797,10 +829,27 @@ class Settlement:
         result["epoch"] = epoch
         return result
 
+    def reader_one_free(self, pool: str, epoch: int) -> bool:
+        epoch_state = self.read_contract(
+            self.settings.vault,
+            "epochs(bytes32,uint256)",
+            ["bytes32", "uint256"],
+            [bytes.fromhex(pool[2:]), epoch],
+            ["uint128", "uint64", "uint64", "uint256", "uint256", "bool"],
+        )
+        return epoch_state[1] == 0
+
     def publish(self, publication: Publication) -> dict:
-        """Settle the fee, then register and open the pool. Safe to call again."""
+        """Settle the payment, register and open the pool, then for kind publish_read
+        record the founder's read. Safe to call again: each step resumes from the journal."""
         existing = self.operation(publication, False)
         if existing is None:
+            if publication.read_cost is not None:
+                # One payment only creates a fresh pool. If the document is already
+                # registered, refuse before anything is charged.
+                content = self.registry_entry(publication.pool)[0]
+                if content != bytes(32):
+                    return {"success": False, "settlementStatus": "exists"}
             response = self.provider("verify", publication)
             if (
                 response.get("isValid") is not True
@@ -827,6 +876,24 @@ class Settlement:
         opened = self.open_pool(publication, height)
         if opened is None:
             return {"success": False, "settlementStatus": "pending"}
+        if publication.read_cost is not None:
+            read = publication.founder_read(opened["epoch"])
+            row = self.operation(read, False)
+            if (
+                row is not None
+                and row["anchor_raw"] is None
+                and not self.reader_one_free(read.pool, read.epoch)
+            ):
+                # Someone else was recorded as reader 1 between registration and this
+                # record. Nothing here can undo the transfer. See docs/publish-documents.md.
+                return {"success": False, "settlementStatus": "pending"}
+            vault_tx = self.anchor(read, transfer, height)
+            if vault_tx is None:
+                return {"success": False, "settlementStatus": "pending"}
+            opened["vaultTransaction"] = vault_tx
+            opened["index"] = 1
+            opened["readCost"] = str(publication.read_cost)
+            opened["publishFee"] = str(self.settings.publish_fee)
         return {
             "success": True,
             "network": self.settings.network,
