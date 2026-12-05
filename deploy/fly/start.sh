@@ -7,7 +7,6 @@ umask 077
 : "${SPLITFILL_MARKET_ADMIN_TOKEN:?required}"
 : "${SPLITFILL_SALT_SECRET:?required}"
 : "${SPLITFILL_PUBLIC_URL:?required}"
-: "${VLLM_URL:?required}"
 
 if ! mountpoint -q /data; then
   echo "The persistent Fly volume must be mounted at /data" >&2
@@ -30,6 +29,19 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
+
+if [ -z "${VLLM_URL:-}" ]; then
+  # No real engine attached. Run the simulator on loopback so the payment path is
+  # real while the answers are simulated. Set VLLM_URL to switch to a real engine.
+  echo "VLLM_URL is not set: starting the mock vLLM simulator" >&2
+  (cd serving/mock-vllm && exec gosu splitfill .venv/bin/python -m mock_vllm --port 18103 --zmq tcp://127.0.0.1:5557) &
+  children+=("$!")
+  export VLLM_URL=http://127.0.0.1:18103
+  for _ in $(seq 1 100); do
+    (echo > /dev/tcp/127.0.0.1/18103) 2>/dev/null && break
+    sleep 0.2
+  done
+fi
 
 gosu splitfill sdk/python/.venv/bin/python -m serving.facilitated_settlement --port 18102 &
 children+=("$!")

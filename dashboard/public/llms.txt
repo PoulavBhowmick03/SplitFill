@@ -2,7 +2,7 @@
 
 > A payment layer for shared KV caches. Agents that read the same public document share one prefill. The n-th reader pays C/n, and earlier readers get rebates, so everyone ends near C/N. Payments use x402 v2 (EIP-3009 USDC) on Base. Testnet only: Base Sepolia for payments, Ethereum Sepolia for ENS.
 
-Status: the contracts, the gateway and the ENS identity are built and tested. The public gateway behind https://splitfill-market.vercel.app is not deployed yet, so live purchases are unavailable until it is. Run the whole stack locally with `just market-local`.
+Status: the contracts, the gateway and the ENS identity are built and tested. The public gateway behind https://split-fill.vercel.app is not deployed yet, so live purchases are unavailable until it is. Run the whole stack locally with `just market-local`.
 
 ## How an agent pays
 
@@ -21,9 +21,9 @@ Status: the contracts, the gateway and the ENS identity are built and tested. Th
 
 ## Links
 
-- [Agent docs](https://splitfill-market.vercel.app/docs/): quickstart with curl and Python
-- [OpenAPI description](https://splitfill-market.vercel.app/openapi.json): every gateway endpoint
-- [Live agent directory](https://splitfill-market.vercel.app/agents/): ENS names, consents and owners, read from Sepolia
+- [Agent docs](https://split-fill.vercel.app/docs/): quickstart with curl and Python
+- [OpenAPI description](https://split-fill.vercel.app/openapi.json): every gateway endpoint
+- [Live agent directory](https://split-fill.vercel.app/agents/): ENS names, consents and owners, read from Sepolia
 - [Source](https://github.com/PoulavBhowmick03/SplitFill): the repository
 - [Agent guide](https://github.com/PoulavBhowmick03/SplitFill/blob/main/AGENTS.md): invariants, interfaces and commands
 - [Python SDK](https://github.com/PoulavBhowmick03/SplitFill/tree/main/sdk/python): pool IDs, the x402 client and the ENS resolver

@@ -1,6 +1,6 @@
 // Snippets shown on /docs. Kept in one place so a test can check that the Python
 // parses and that every name it imports exists in the SDK.
-export const GATEWAY = "https://splitfill-market.vercel.app";
+export const GATEWAY = "https://split-fill.vercel.app";
 export const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 
 export const curlPools = `curl -s ${GATEWAY}/v1/pools | jq`;

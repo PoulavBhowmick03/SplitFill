@@ -258,7 +258,7 @@ test("provision builders emit calldata for gateway and ENSIP-28 records", async 
     name: "gateway.splitfill.eth",
     resolver: OWNER.address,
     payTo: OWNER.address,
-    endpoint: "https://splitfill-market.vercel.app",
+    endpoint: "https://split-fill.vercel.app",
     paymentChainId: 84532,
     paymentAsset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     context: "shared KV cache market",

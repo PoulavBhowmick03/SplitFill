@@ -143,7 +143,7 @@ Provisioned on 2026-12-05 with `just ens-provision`. Re-check any time, read-onl
 | Readers | `reader-1` to `reader-5`, each owned by its own wallet, each with a valid ENSIP-28 consent |
 | Delegation | gateway wallet may write the `splitfill.readers` text key and is rejected on `agent-endpoint[http]` |
 
-The endpoint record is `https://splitfill-market.vercel.app`, which forwards to the Fly gateway. That gateway is not deployed yet, so the endpoint does not answer purchases yet.
+The endpoint record is `https://split-fill.vercel.app`, which forwards to the Fly gateway. That gateway is not deployed yet, so the endpoint does not answer purchases yet.
 
 ## 13. The agent script, tested offline
 
