@@ -39,4 +39,4 @@ SPLITFILL_SMOKE_KEY=0x<owner key> just ens-set-mcp https://www.splitfill.xyz --s
 
 - `https://www.splitfill.xyz/mcp` answered `tools/list`, `find_gateway("splitfill.eth")`, `list_pools` and `quote` against the live gateway. A loopback gateway URL was refused by the host allowlist, and `buy` was absent.
 - A local stdio server with a keystore and a 30000-unit session cap bought one read through `buy`: 20000 units paid, `verified_name: reader-5.splitfill.eth`, reader index 5, [payment tx 0xe5317050…666f](https://sepolia.basescan.org/tx/0xe5317050319a8679e1deb155c00a09b7a80c71198fcb4f4a3b857f376e48666f), [vault tx 0xe3b7d82c…65fa](https://sepolia.basescan.org/tx/0xe3b7d82ce201ac93c9d9de87701af10ff065a36a19508f584252bf9a1e6d65fa). A second `buy` for 20000 was refused: `max_amount 20000 exceeds the session cap (10000 left)`.
-- The `agent-context` record does not list the endpoint yet. That needs the owner to run `just ens-set-mcp`.
+- The owner ran `just ens-set-mcp`. The name's `agent-context` record now carries `mcp: {url: https://www.splitfill.xyz/mcp, transport: http}` beside the ERC-8004 link, and `find_gateway("splitfill.eth")` returns it.

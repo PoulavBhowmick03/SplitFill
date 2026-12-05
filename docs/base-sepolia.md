@@ -98,6 +98,8 @@ After the gateway switched to `SPLITFILL_CONFIRMED_TAG=latest` (see docs/deploy.
 
 A browser read through `https://www.splitfill.xyz/market` used a mocked injected wallet that signs with a local testnet key (the signing and RPC calls are real, only the wallet is simulated). The page showed the wrong-network guard, switched networks, quoted, signed and settled in 12 seconds with a payment receipt and a vault record link: [payment tx 0x56e2adb8…6e13](https://sepolia.basescan.org/tx/0x56e2adb850efdf40673a395ddddf6796ed427a9c0c2b3fb934da2e00eab56e13), [vault tx 0x9f142e65…466f](https://sepolia.basescan.org/tx/0x9f142e65a22a80620f3b109a96e1e7ce299042e8993ee72f1e30338a3ac8466f). A real browser wallet was not used.
 
+A second browser session (mocked wallet again) claimed `web-two.splitfill.eth` at `/claim` on real Ethereum Sepolia, then bought from `/market` with that name: the receipt shows "Verified ENS identity: web-two.splitfill.eth", paid 14286 units, 13 seconds. A repeat purchase from a wallet that already joined the epoch gets HTTP 409 "reader already joined this epoch", and the page now says so and clears the saved authorization instead of retrying.
+
 Reader 1 paid 0.10 and got 0.05 back once reader 2 joined, so both ended at C/2. The simulator was not involved. KV events are not available over Modal, so rent is off.
 
 ## Earlier Base Sepolia pilot (previous operator)

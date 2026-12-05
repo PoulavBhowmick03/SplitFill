@@ -306,6 +306,16 @@ export function ReadPurchase({
 
       if (response.status === 409) {
         const data = await response.json();
+        if (data.error === "reader already joined this epoch") {
+          if (!isCurrent()) return;
+          localStorage.removeItem(storageKey);
+          setPurchase(undefined);
+          setOffer(undefined);
+          setStatus(
+            "This wallet already joined this pool in this epoch, and each wallet joins once. Nothing was charged. Connect a different wallet to buy again.",
+          );
+          return;
+        }
         if (data.error === "authorization expired without a settled transfer") {
           if (!isCurrent()) return;
           localStorage.removeItem(storageKey);
@@ -643,7 +653,7 @@ export function ReadPurchase({
                 ? "This quote expired. Request a fresh price before signing."
                 : "";
   const isErrorStatus = Boolean(
-    status && /could not|expired|rejected|failed|unavailable|no payment|insufficient/i.test(status),
+    status && /could not|expired|rejected|failed|unavailable|no payment|insufficient|already joined/i.test(status),
   );
 
   return (

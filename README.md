@@ -217,7 +217,7 @@ The dashboard in `dashboard/` is a static Next.js site. It is dark first, and `?
 
 Screenshots are not committed. To make them, serve `dashboard/out` with any static server and drive Chrome at 1440 and 390 pixels wide. An axe-core pass over every page in both themes and both widths reported no remaining violations when this tour was written.
 
-The `/claim` page lets a connected wallet claim a `<label>.splitfill.eth` subname with its own signed consent. It stays marked "Not live yet" until the registrar service is switched on (docs/ens-identity.md, section 15).
+The `/claim` page lets a connected wallet claim a `<label>.splitfill.eth` subname with its own signed consent. The registrar service is live on Ethereum Sepolia (docs/ens-identity.md, section 15). Each wallet may claim one name.
 
 ## Ecosystem integrations
 

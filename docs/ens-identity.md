@@ -165,7 +165,7 @@ The parent's records (pay-to, endpoint) live on a different resolver, where the 
 
 **Rehearsed on a Sepolia fork:** `SPLITFILL_ENS_OWNER=<owner> just ens-claim-rehearse` grants the role, deploys the fleet resolver, claims a name, runs the gateway's own `verifyClaim` on it (verified), shows another account is not verified, and shows `setAddress(splitfill.eth)` from the registrar reverts. It sends nothing to real Sepolia.
 
-**Going live needs two things only the owner and a funder can do:**
+**Live since 2026-12-05.** The registrar `0x2d1C06d68b61121310EBc57b2E4E5582F3533Cb3` holds `ROLE_REGISTRAR` (granted by the owner), its fleet resolver is `0x858a55B5cF526B1909EE1C4B68662259077A3437`, and the service runs on Fly behind `/claim-api`. A mocked-wallet browser session claimed `web-reader.splitfill.eth` and `web-two.splitfill.eth` on real Ethereum Sepolia (about 60 seconds), the gateway's verifier accepts both, and a purchase from `/market` with `web-two.splitfill.eth` showed "Verified ENS identity" on the receipt (13 seconds). Those two names belong to test wallets we control, not to independent users. How it was set up:
 1. Send a little Sepolia ETH to the registrar address.
 2. The owner runs the one grant: `SPLITFILL_SMOKE_KEY=0x<owner key> just ens-grant-registrar <registrar address> --send`.
 
