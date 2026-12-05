@@ -73,6 +73,18 @@ async function main(): Promise<void> {
   const endpoint =
     (await reader.text(name, node, "agent-endpoint[http]")) || (await reader.text(name, node, "agent-endpoint"));
   line(!!endpoint, `gateway endpoint: ${endpoint || "missing"}`);
+  if (endpoint) {
+    // A record that points nowhere is not discovery. Ask the host for its pools.
+    let served = "";
+    try {
+      const res = await fetch(new URL("/v1/pools", endpoint), { signal: AbortSignal.timeout(10_000) });
+      const body = (await res.json()) as { pools?: unknown[] };
+      served = res.ok && Array.isArray(body.pools) ? `${body.pools.length} pool(s)` : `HTTP ${res.status}`;
+      line(res.ok && Array.isArray(body.pools), `endpoint serves the gateway API: ${served}`);
+    } catch (error) {
+      line(false, `endpoint serves the gateway API: unreachable (${(error as Error).message})`);
+    }
+  }
   const pref = await reader.data(name, node, "payment-preference");
   line(pref !== "0x", `payment preference (ENSIP-31): ${pref !== "0x" ? "published" : "missing"}`);
 

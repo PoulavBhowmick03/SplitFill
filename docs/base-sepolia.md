@@ -81,6 +81,19 @@ The first operator's keystore password was lost, so a new operator `0x3B661D4F06
 
 Deployment transactions: [PoolRegistry](https://sepolia.basescan.org/tx/0xe3444243cff2836bd8ada5baaf6f1e5ee95f3577938d505c6ba152a9a8e4a59f), [RebateVault](https://sepolia.basescan.org/tx/0x8ce486303fbc6cbceb7906a06dcd00df0f872cd86f8ae3239e790b174eacaae7), [USDC approval](https://sepolia.basescan.org/tx/0x1e0f7271332fb067206387e36c92d3c70ffbf64b07d6e8a82df8d803d3c6f2d9).
 
+## Live purchase evidence (2026-12-05)
+
+Two real paid reads went through `https://www.splitfill.xyz` on the pool `0xc7a8444ea43e74c2b9fb386df78cc1c101ac4da19a25fbf25f922423186c5e52`, answered by a vLLM 0.32.0 engine on a Modal L4. Both buyers are team-controlled test wallets, not independent agents.
+
+| Step | Result |
+|---|---|
+| Read 1 | paid 0.10 USDC, reader index 1 |
+| Read 2 | paid 0.05 USDC, reader index 2, `cached_tokens` 128, inference 1023 ms |
+| Reader 1 rebate | claimable 50000 units before the claim, 0 after |
+| Claim | [0x30d4db82…8400](https://sepolia.basescan.org/tx/0x30d4db82202c73386bdadfb9f1fb87be389eda94546e3fa9b9bf68a48f8d8400), reader 1 USDC 400000 to 450000 |
+
+Reader 1 paid 0.10 and got 0.05 back once reader 2 joined, so both ended at C/2. The simulator was not involved. KV events are not available over Modal, so rent is off.
+
 ## Earlier Base Sepolia pilot (previous operator)
 
 Everything below is the earlier pilot. It ran on the first deployment, whose operator key is no longer usable, so those contracts are read-only evidence.
