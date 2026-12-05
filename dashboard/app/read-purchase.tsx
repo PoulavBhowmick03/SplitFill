@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useToast } from "./toast";
+import { X402Steps } from "./x402-steps";
 import { namehash } from "viem";
 import { Rebates, rememberRebate } from "./rebates";
 import {
@@ -125,6 +127,8 @@ export function ReadPurchase({
   const [purchase, setPurchase] = useState<Purchase>();
   const [result, setResult] = useState<Result>();
   const [status, setStatus] = useState("");
+  const toast = useToast();
+  const toasted = useRef("");
   const [busy, setBusy] = useState(false);
   const [reconnectWallet, setReconnectWallet] = useState(false);
 
@@ -598,6 +602,29 @@ export function ReadPurchase({
     }
   }
 
+  useEffect(() => {
+    if (!result) return;
+    const key = `ok:${result.transaction}`;
+    if (toasted.current === key) return;
+    toasted.current = key;
+    toast({
+      tone: "success",
+      title: "Payment confirmed",
+      body: result.verifiedName ? `Paid as ${result.verifiedName}.` : "Your answer is ready.",
+      links: [
+        { label: "Transfer", href: `https://sepolia.basescan.org/tx/${result.transaction}` },
+        ...(result.vault ? [{ label: "Vault record", href: `https://sepolia.basescan.org/tx/${result.vault}` }] : []),
+      ],
+    });
+  }, [result, toast]);
+
+  useEffect(() => {
+    if (!status || !/could not|expired|rejected|failed|unavailable|no payment/i.test(status)) return;
+    if (toasted.current === `err:${status}`) return;
+    toasted.current = `err:${status}`;
+    toast({ tone: "error", title: "Something needs your attention", body: status });
+  }, [status, toast]);
+
   function clearCompleted() {
     if (purchase && savedPurchase(storageKey)?.proof === purchase.proof) {
       localStorage.removeItem(storageKey);
@@ -614,6 +641,7 @@ export function ReadPurchase({
         Use a funded wallet on {network.label}. This browser saves your pending
         purchase and resumes checking when you return.
       </p>
+      <X402Steps offer={!!offer} purchase={!!purchase} result={!!result} busy={busy} />
       {network.rpc && (
         <p>
           Local RPC <code>{network.rpc}</code> · Chain ID {network.chainId}

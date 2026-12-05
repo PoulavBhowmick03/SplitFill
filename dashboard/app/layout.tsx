@@ -5,7 +5,9 @@ import type { ReactNode } from "react";
 import "./style.css";
 import "./shell.css";
 import "./landing.css";
+import "./components.css";
 import { SiteHeader } from "./site-header";
+import { ToastProvider } from "./toast";
 
 export const metadata: Metadata = {
   title: "SplitFill | Split the cost of shared inference",
@@ -24,8 +26,10 @@ export default function Layout({ children }: { children: ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body>
+        <ToastProvider>
         <SiteHeader />
         {children}
+        </ToastProvider>
         <footer className="site-footer">
           <div className="wrap footer-row">
             <span>SplitFill. Testnet only: Base Sepolia and Ethereum Sepolia. Not financial advice.</span>
