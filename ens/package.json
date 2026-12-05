@@ -14,6 +14,7 @@
     "delegate": "node --experimental-strip-types src/delegate.ts",
     "provision": "node --experimental-strip-types src/run.ts",
     "check": "node --experimental-strip-types src/check.ts",
+    "claim-server": "node --experimental-strip-types src/claim-server.ts",
     "set-mcp": "node --experimental-strip-types src/set-mcp.ts",
     "set-endpoint": "node --experimental-strip-types src/set-endpoint.ts"
   },

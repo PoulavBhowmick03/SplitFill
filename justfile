@@ -105,6 +105,22 @@ ens-rehearse rpc="https://ethereum-sepolia-rpc.publicnode.com":
     done
     cd ens && pnpm provision http://127.0.0.1:8546
 
+# Self-service claims on a Sepolia fork: grant, deploy the fleet resolver, claim, verify.
+ens-claim-rehearse rpc="https://ethereum-sepolia-rpc.publicnode.com":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${SPLITFILL_ENS_OWNER:?set SPLITFILL_ENS_OWNER to the address that owns the name}"
+    anvil --fork-url "{{rpc}}" --port 8547 --silent &
+    fork=$!
+    trap 'kill $fork 2>/dev/null || true' EXIT
+    for _ in $(seq 1 30); do
+        curl -s -o /dev/null -X POST -H 'content-type: application/json' \
+            --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' \
+            http://127.0.0.1:8547 && break
+        sleep 1
+    done
+    cd ens && node --experimental-strip-types src/claim-rehearse.ts http://127.0.0.1:8547
+
 # REAL Sepolia transactions: the same flow as ens-rehearse, sent with a testnet key.
 # Needs SPLITFILL_SMOKE_KEY, SPLITFILL_GATEWAY_URL, SPLITFILL_PAY_TO, SPLITFILL_GATEWAY_WALLET.
 # Run `just ens-rehearse` first.
@@ -131,6 +147,11 @@ modal-stop:
 
 # Point the gateway's ENS endpoint record at a new URL. Changes only that record.
 # Dry run by default. Add --send to send it (needs SPLITFILL_SMOKE_KEY and SPLITFILL_ENS_RPC_URL).
+# Owner step for self-service claims: let the registrar register names. Prints calldata.
+ens-grant-registrar registrar *flags:
+    cd ens && node --experimental-strip-types src/claims-cli.ts grant {{registrar}} > /tmp/splitfill-grant.json
+    cd ens && pnpm apply /tmp/splitfill-grant.json {{flags}}
+
 ens-set-mcp url *flags:
     cd ens && node --experimental-strip-types src/set-mcp.ts splitfill.eth {{url}} > /tmp/splitfill-mcp.json
     cd ens && pnpm apply /tmp/splitfill-mcp.json {{flags}}

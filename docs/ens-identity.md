@@ -153,3 +153,22 @@ The gateway is live at `https://www.splitfill.xyz` (the Vercel site, which forwa
 
 The gateway's `agent-endpoint[http]` record must name the URL agents really call. `just ens-set-endpoint <https url>` simulates the change from the owner address. Add `--send` to send it, with `SPLITFILL_SMOKE_KEY` and `SPLITFILL_ENS_RPC_URL` set. It changes that one record only. `provision.ts gateway` rewrites `agent-context` too, which would drop the ERC-8004 link the dashboard reads from it, so do not use it for this.
 
+## 15. Self-service subnames
+
+Anyone with a wallet can claim `<label>.splitfill.eth` and own it. The wallet signs an ENSIP-28 consent in its own browser. A small service checks the signature and registers the name.
+
+**Design.** A separate registrar wallet does the writing. It holds two narrow powers:
+1. `ROLE_REGISTRAR` on the parent's UserRegistry (`0xccbc…44ab`), granted once by the owner with `grantRootRoles`.
+2. Admin of its own fleet resolver, a PermissionedResolver it deploys itself. Claimed names point there.
+
+The parent's records (pay-to, endpoint) live on a different resolver, where the registrar has no role. A compromised registrar can register names and write fleet records. It cannot change the pay-to address.
+
+**Rehearsed on a Sepolia fork:** `SPLITFILL_ENS_OWNER=<owner> just ens-claim-rehearse` grants the role, deploys the fleet resolver, claims a name, runs the gateway's own `verifyClaim` on it (verified), shows another account is not verified, and shows `setAddress(splitfill.eth)` from the registrar reverts. It sends nothing to real Sepolia.
+
+**Going live needs two things only the owner and a funder can do:**
+1. Send a little Sepolia ETH to the registrar address.
+2. The owner runs the one grant: `SPLITFILL_SMOKE_KEY=0x<owner key> just ens-grant-registrar <registrar address> --send`.
+
+Then the registrar deploys the fleet resolver and the service starts with `SPLITFILL_REGISTRAR_KEY`, `SPLITFILL_CLAIM_REGISTRY`, `SPLITFILL_CLAIM_RESOLVER`, `SPLITFILL_CLAIM_PARENT` and `SPLITFILL_ENS_RPC_URL`. Limits: one name per account, 3 to 32 characters, a consent valid for at most one year, and `SPLITFILL_CLAIM_MAX` names in total.
+
+MetaMask refuses to sign typed data whose domain chain differs from the wallet's chain. The consent's domain is Ethereum Sepolia, so the wallet must be on Sepolia while it signs the claim. Payments stay on Base Sepolia.
