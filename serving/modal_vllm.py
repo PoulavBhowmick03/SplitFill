@@ -20,6 +20,7 @@ Modal prints the URL. Give the gateway `VLLM_URL=<that URL>` and the same key as
 
 import os
 import subprocess
+from pathlib import Path
 
 import modal
 
@@ -37,7 +38,15 @@ PORT = 8000
 MINUTES = 60
 
 app = modal.App("splitfill-vllm")
-image = modal.Image.from_registry(IMAGE).entrypoint([])
+# The vLLM image installs Python as python3 only. Modal looks for `python`.
+image = (
+    modal.Image.from_registry(IMAGE)
+    .entrypoint([])
+    .run_commands('ln -sf "$(command -v python3)" /usr/local/bin/python')
+    .add_local_file(
+        Path(__file__).with_name("vllm_auth.py"), "/opt/splitfill/vllm_auth.py"
+    )
+)
 hf_cache = modal.Volume.from_name("splitfill-hf-cache", create_if_missing=True)
 
 
@@ -81,5 +90,8 @@ class Server:
             "16",
             "--api-key",
             os.environ["VLLM_API_KEY"],
+            # --api-key leaves some routes open, /invocations among them.
+            "--middleware",
+            "vllm_auth.RequireKey",
         ]
-        subprocess.Popen(command)
+        subprocess.Popen(command, env={**os.environ, "PYTHONPATH": "/opt/splitfill"})
