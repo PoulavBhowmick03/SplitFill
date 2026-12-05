@@ -33,7 +33,7 @@ type Directory =
 
 function Skeleton({ rows = 3 }: { rows?: number }) {
   return (
-    <div className="agent-grid" aria-busy="true" aria-label="Loading agents">
+    <div className="agent-grid" role="status" aria-busy="true" aria-label="Loading agents">
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} className="agent-card skeleton-card">
           <div className="skeleton" />

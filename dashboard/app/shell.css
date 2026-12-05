@@ -40,9 +40,10 @@
   --border-strong: #c8c8c8;
   --ink: #0a0a0a;
   --muted: #636363;
-  --accent: #00a876;
-  --accent-strong: #008f64;
-  --accent-soft: rgba(0, 168, 118, 0.1);
+  /* Darker than the dark theme's mint so small accent text reaches 4.5:1 on white. */
+  --accent: #007a55;
+  --accent-strong: #006846;
+  --accent-soft: rgba(0, 122, 85, 0.1);
   --on-accent: #fff;
   --warn: #b4540a;
   --grid: rgba(0, 0, 0, 0.045);
@@ -364,5 +365,10 @@ th {
 .purchase p code,
 .market-card p code {
   display: inline;
+}
+
+/* Small badge text on a tinted row needs the stronger accent to stay above 4.5:1. */
+.cohort.urgent {
+  color: var(--accent-strong);
 }
 

@@ -203,6 +203,20 @@ See the [market pilot runbook](docs/market-pilot.md) for the gateway, buyer, and
 - Prefix hit rate from `vllm:prefix_cache_hits_total / vllm:prefix_cache_queries_total`.
 - Auditor accuracy: false hit and false miss rates on labeled requests.
 
+## Product tour
+
+The dashboard in `dashboard/` is a static Next.js site. It is dark first, and `?theme=light` previews light mode. Run it with `just dashboard`, or run the whole stack with `just market-local`.
+
+| Page | What it shows | Data |
+|---|---|---|
+| `/` | A story hero and an interactive pool curve: drag the readers and watch the first reader's cost fall while rebates flow back. | The curve's math is `dashboard/app/pricing.ts`, tested against every `fixtures/pricing` vector. Live stats name their source. |
+| `/market` | Pick a pool and buy a read. An x402 stepper (quote, sign, settle, receipt) follows the real purchase state, and toasts link to the transactions. | The gateway's `/v1/pools`. Shows an honest "unavailable" state until a gateway is deployed. |
+| `/agents` | The ENS fleet: the gateway's records, the ERC-8004 link, and a card and profile per reader with consent and owner. | Read from Sepolia in the browser. The consent signature is re-checked there. |
+| `/pool` | A recorded 30-reader run: stats, replay, a rebate waterfall, measured latency, and an honest rent card. | Recorded runs, labelled as recorded. |
+| `/docs` | An agent quickstart with curl and Python, `llms.txt` and `openapi.json`. | The snippets are checked against the SDK by `pnpm test`. |
+
+Screenshots are not committed. To make them, serve `dashboard/out` with any static server and drive Chrome at 1440 and 390 pixels wide. An axe-core pass over every page in both themes and both widths reported no remaining violations when this tour was written.
+
 ## Ecosystem integrations
 
 - **Base:** contracts and x402 USDC settlement on Base Sepolia; optional small Base mainnet run.

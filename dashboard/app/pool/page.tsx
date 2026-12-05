@@ -125,7 +125,7 @@ export default function PoolPage() {
           </div>
         )}
         {!demo && !error && (
-          <div className="agent-grid" aria-busy="true" aria-label="Loading the recorded run">
+          <div className="agent-grid" role="status" aria-busy="true" aria-label="Loading the recorded run">
             {[0, 1, 2].map((i) => (
               <div key={i} className="agent-card skeleton-card">
                 <div className="skeleton" />
@@ -252,7 +252,7 @@ export default function PoolPage() {
             <span className="chip">recorded, from the contract math</span>
           </div>
           {gains.length > 0 && (
-            <ol className="gain-list" aria-label={`How read ${index} was split`}>
+            <ol className="gain-list" tabIndex={0} aria-label={`How read ${index} was split`}>
               {gains.map((g) => (
                 <li key={g.reader}>
                   <span className="who">Reader {g.reader}</span>

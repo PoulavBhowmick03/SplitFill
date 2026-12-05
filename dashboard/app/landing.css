@@ -373,3 +373,10 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* A link inside text must not rely on colour alone. */
+.stat p a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
