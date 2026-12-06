@@ -305,7 +305,7 @@ def main() -> None:
 
         assert request(stale).status_code == 410
         stop(process)
-        gateway()
+        process = gateway()
         assert sdk.submit(first)[1] == first_receipt
         assert sdk.submit(second)[1] == second_receipt
         assert len(sdk.pools()) == 2
@@ -329,6 +329,69 @@ def main() -> None:
             "1",
             sender=chain.accounts[1],
         )
+        # The operator's library: one spec becomes labelled section pools.
+        specs = scratch / "EIPs" / "EIPS"
+        specs.mkdir(parents=True)
+        (specs / "eip-9999.md").write_text(
+            "---\neip: 9999\ntitle: Example Upgrade\nstatus: Review\n---\n\n"
+            "## Abstract\n\n"
+            + "A short public summary of the upgrade, written for readers. " * 4
+            + "\n\n## Specification\n\n"
+            + "The rules in full: what clients must check and in which order. " * 4
+            + "\n\n"
+            "## Copyright\n\nCopyright and related rights waived via CC0.\n"
+        )
+        shelved = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "serving.eip_library",
+                "--eips",
+                str(scratch / "EIPs"),
+                "--numbers",
+                "9999",
+                "--model",
+                model,
+                "--publish",
+            ],
+            env={
+                **env,
+                "SPLITFILL_OPERATOR_GATEWAY": base,
+                "SPLITFILL_OPERATOR_KEYSTORE": str(keystore),
+                "SPLITFILL_OPERATOR_PASSWORD_FILE": str(password),
+            },
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        if shelved.returncode:
+            raise RuntimeError(shelved.stderr or shelved.stdout)
+        # The operator tool also prints each transaction hash on its own line.
+        shelf = [
+            json.loads(line)
+            for line in shelved.stdout.splitlines()
+            if line.startswith("{")
+        ]
+        assert [item["section"] for item in shelf] == ["Abstract", "Specification"]
+
+        def library_views():
+            return [
+                wire.get(f"/v1/pools/{item['pool_id']}").json()["library"]
+                for item in shelf
+            ]
+
+        views = library_views()
+        assert [view["id"] for view in views] == ["EIP-9999", "EIP-9999"]
+        assert all(view["reviewed"] is True for view in views)
+        assert views[0]["source"] == "https://eips.ethereum.org/EIPS/eip-9999"
+        served = wire.get(f"/v1/pools/{shelf[1]['pool_id']}/document").json()
+        assert served["library"]["slug"] == "specification"
+        assert served["document"].startswith("EIP-9999: Example Upgrade\n")
+        stop(process)
+        process = gateway()
+        assert library_views() == views
         report = {
             "network": "Anvil",
             "inference": "real vLLM" if args.url else "mock-vLLM",
@@ -339,6 +402,7 @@ def main() -> None:
             "claimable_amount": COST // 2,
             "stale_quote_status": 410,
             "receipts_survived_restart": True,
+            "library_pools": [item["pool_id"] for item in shelf],
             "engine_eviction_observed": args.force_eviction,
             "first_submit_ms": first_ms,
             "second_submit_ms": second_ms,

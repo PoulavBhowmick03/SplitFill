@@ -1082,6 +1082,7 @@ async fn attempt(
                 published_at: job.created_at,
                 fee_transaction: fee_transaction.to_owned(),
             }),
+            library: None,
         },
         founder.as_ref(),
     )

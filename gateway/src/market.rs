@@ -34,6 +34,76 @@ struct Listing {
     /// Set when a user published the pool through `POST /v1/pools`. Absent for the operator's own pools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publisher: Option<Publisher>,
+    /// Set when the operator published the pool from its library of public specs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    library: Option<LibraryEntry>,
+}
+
+/// One section of a public spec the operator publishes itself, such as the Specification
+/// section of EIP-7702. Written by `serving/eip_library.py`.
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct LibraryEntry {
+    /// `EIP` or `ERC`.
+    collection: String,
+    number: u32,
+    title: String,
+    /// The section heading, or `Opening` for the text before the first heading.
+    section: String,
+    /// A lowercase slug of `section`, for lookups.
+    slug: String,
+    /// The canonical page, such as https://eips.ethereum.org/EIPS/eip-7702.
+    source: String,
+    /// The spec's status when published, such as `Final`. It can change later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    /// The commit of the spec repository the text came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+}
+
+impl LibraryEntry {
+    fn valid(&self) -> bool {
+        let short = |text: &str, max: usize| !text.trim().is_empty() && text.len() <= max;
+        matches!(self.collection.as_str(), "EIP" | "ERC")
+            && self.number > 0
+            && short(&self.title, 200)
+            && short(&self.section, 200)
+            && short(&self.slug, 200)
+            && self
+                .slug
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && self.source.len() <= 200
+            && self.source.starts_with("https://")
+            && self
+                .status
+                .as_deref()
+                .is_none_or(|status| short(status, 40))
+            && self
+                .version
+                .as_deref()
+                .is_none_or(|version| short(version, 64))
+    }
+
+    fn public(&self) -> Value {
+        json!({
+            "collection": self.collection,
+            "number": self.number,
+            "id": format!("{}-{}", self.collection, self.number),
+            "title": self.title,
+            "section": self.section,
+            "slug": self.slug,
+            "source": self.source,
+            "status": self.status,
+            "version": self.version,
+            "reviewed": true,
+            "label": format!(
+                "{}-{} {}, {}, published by the operator",
+                self.collection, self.number, self.title, self.section
+            ),
+        })
+    }
 }
 
 /// Who published a pool. Nothing here is reviewed: the wallet only signed that the text is public.
@@ -71,6 +141,8 @@ struct Catalog {
     pools: BTreeMap<String, BTreeMap<u64, Arc<App>>>,
     /// User-published pools, by pool ID. A rollover by the operator keeps the label.
     publishers: BTreeMap<String, Publisher>,
+    /// The operator's library pools, by pool ID. A rollover keeps the entry.
+    library: BTreeMap<String, LibraryEntry>,
 }
 
 struct Market {
@@ -96,6 +168,11 @@ impl Listing {
             || self.document.len() > 256 * 1024
         {
             return Err("invalid model, document, or epoch".into());
+        }
+        if self.publisher.is_some() && self.library.is_some()
+            || self.library.as_ref().is_some_and(|entry| !entry.valid())
+        {
+            return Err("invalid library entry".into());
         }
         let mut config = template.clone();
         config.pool = Pool::from_document(
@@ -133,6 +210,11 @@ pub(super) async fn router(mut template: Config, path: PathBuf) -> Result<Router
             catalog
                 .publishers
                 .insert(app.config.pool.id.clone(), publisher.clone());
+        }
+        if let Some(entry) = &listing.library {
+            catalog
+                .library
+                .insert(app.config.pool.id.clone(), entry.clone());
         }
         let epochs = catalog.pools.entry(app.config.pool.id.clone()).or_default();
         if let Some((last, previous)) = epochs.last_key_value() {
@@ -288,6 +370,7 @@ async fn add_listing(
     }
 
     let publisher = listing.publisher.clone();
+    let entry = listing.library.clone();
     let mut listings = catalog.listings.clone();
     listings.push(listing);
     write_catalog(&market.path, &listings).map_err(catalog_error)?;
@@ -304,16 +387,22 @@ async fn add_listing(
     if let Some(publisher) = publisher {
         catalog.publishers.insert(id.clone(), publisher);
     }
+    if let Some(entry) = entry {
+        catalog.library.insert(id.clone(), entry);
+    }
     let ledger = app.ledger.lock().await;
     let mut details = pool_details(&app, &id, &ledger)?;
-    label(&mut details, catalog.publishers.get(&id));
+    label(&mut details, &catalog, &id);
     Ok(details)
 }
 
-/// Mark a user-published pool as such in every public view of it.
-fn label(details: &mut Value, publisher: Option<&Publisher>) {
-    if let Some(publisher) = publisher {
+/// Mark a user-published pool, or a library pool, as such in every public view of it.
+fn label(details: &mut Value, catalog: &Catalog, id: &str) {
+    if let Some(publisher) = catalog.publishers.get(id) {
         details["published_by"] = publisher.public();
+    }
+    if let Some(entry) = catalog.library.get(id) {
+        details["library"] = entry.public();
     }
 }
 
@@ -365,6 +454,7 @@ async fn unpublish(
     }
     catalog.listings = listings;
     let published = catalog.publishers.remove(&id).is_some();
+    catalog.library.remove(&id);
     Ok(Json(json!({
         "pool_id": id,
         "removed_epochs": removed.len(),
@@ -502,7 +592,7 @@ async fn pools(
     for app in apps {
         let ledger = app.ledger.lock().await;
         let mut details = pool_details(&app, &app.config.pool.id, &ledger)?;
-        label(&mut details, catalog.publishers.get(&app.config.pool.id));
+        label(&mut details, &catalog, &app.config.pool.id);
         pools.push(details);
     }
     Ok(Json(json!({"pools": pools})))
@@ -515,10 +605,7 @@ async fn details(
     let app = market.select(&id, None).await?;
     let ledger = app.ledger.lock().await;
     let mut details = pool_details(&app, &id, &ledger)?;
-    label(
-        &mut details,
-        market.catalog.read().await.publishers.get(&id),
-    );
+    label(&mut details, &*market.catalog.read().await, &id);
     Ok(Json(details))
 }
 
@@ -528,10 +615,7 @@ async fn document(
 ) -> Result<Json<Value>, ApiError> {
     let app = market.select(&id, None).await?;
     let mut details = super::document_details(&app.config.pool, &id)?;
-    label(
-        &mut details,
-        market.catalog.read().await.publishers.get(&id),
-    );
+    label(&mut details, &*market.catalog.read().await, &id);
     Ok(Json(details))
 }
 
@@ -605,4 +689,54 @@ async fn fees(
         .map(|(_, app)| app.clone())
         .ok_or_else(missing_pool)?;
     fee_history(State(app), query).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> LibraryEntry {
+        LibraryEntry {
+            collection: "EIP".into(),
+            number: 7702,
+            title: "Set Code for EOAs".into(),
+            section: "Specification".into(),
+            slug: "specification".into(),
+            source: "https://eips.ethereum.org/EIPS/eip-7702".into(),
+            status: Some("Final".into()),
+            version: Some("0123abcd".into()),
+        }
+    }
+
+    #[test]
+    fn a_library_entry_is_checked_and_labelled_reviewed() {
+        assert!(entry().valid());
+        let public = entry().public();
+        assert_eq!(public["id"], "EIP-7702");
+        assert_eq!(public["reviewed"], true);
+        for broken in [
+            LibraryEntry {
+                collection: "BIP".into(),
+                ..entry()
+            },
+            LibraryEntry {
+                number: 0,
+                ..entry()
+            },
+            LibraryEntry {
+                slug: "Spec ification".into(),
+                ..entry()
+            },
+            LibraryEntry {
+                source: "http://eips.ethereum.org/x".into(),
+                ..entry()
+            },
+            LibraryEntry {
+                title: " ".into(),
+                ..entry()
+            },
+        ] {
+            assert!(!broken.valid());
+        }
+    }
 }
