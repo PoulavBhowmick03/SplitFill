@@ -5,6 +5,7 @@ import { useToast } from "./toast";
 import { X402Steps } from "./x402-steps";
 import { namehash } from "viem";
 import { Rebates, rememberRebate } from "./rebates";
+import { classifyFailure } from "./reconcile-status";
 import {
   address,
   chainId,
@@ -111,6 +112,8 @@ function savedPurchase(key: string): Purchase | undefined {
   const saved = localStorage.getItem(key);
   return saved ? JSON.parse(saved) : undefined;
 }
+
+class RetryStatusError extends Error {}
 
 export function ReadPurchase({
   pool,
@@ -343,34 +346,26 @@ export function ReadPurchase({
           : pollInterval;
       }
 
-      if (response.status === 409) {
-        const data = await response.json();
-        if (data.error === "reader already joined this epoch") {
-          if (!isCurrent()) return;
-          localStorage.removeItem(storageKey);
-          setPurchase(undefined);
-          setOffer(undefined);
-          setStatus(
-            "This wallet already joined this pool in this epoch, and each wallet joins once. Nothing was charged. Connect a different wallet to buy again.",
-          );
-          return;
-        }
-        if (data.error === "authorization expired without a settled transfer") {
-          if (!isCurrent()) return;
-          localStorage.removeItem(storageKey);
-          setPurchase(undefined);
-          setOffer(undefined);
-          setStatus(
-            "The quote expired and no payment settled. You can request a fresh quote.",
-          );
-          return;
-        }
-      }
-
-      if (!response.ok)
-        throw new Error(
-          "Payment status is unavailable. Check again using your saved authorization.",
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+          detail?: string;
+        } | null;
+        const outcome = classifyFailure(
+          response.status,
+          body?.error || body?.detail,
+          Boolean(current.statusUrl),
         );
+        if (outcome.kind === "clear") {
+          if (!isCurrent()) return;
+          localStorage.removeItem(storageKey);
+          setPurchase(undefined);
+          setOffer(undefined);
+          setStatus(outcome.status);
+          return;
+        }
+        throw new RetryStatusError(outcome.status);
+      }
 
       const confirmation = receipt(response) as {
         success?: boolean;
@@ -460,10 +455,12 @@ export function ReadPurchase({
             )
           : await check();
         retryDelay = pollInterval;
-      } catch {
+      } catch (error) {
         if (stopped) return;
         setStatus(
-          "Could not check payment status. This page will retry using your saved authorization.",
+          error instanceof RetryStatusError
+            ? error.message
+            : "Could not reach the gateway to check payment status. This page will retry using your saved authorization.",
         );
         delay = retryDelay;
         retryDelay = Math.min(maxRetryDelay, retryDelay * 2);
@@ -636,7 +633,13 @@ export function ReadPurchase({
   }, [result, toast]);
 
   useEffect(() => {
-    if (!status || !/could not|expired|rejected|failed|unavailable|no payment/i.test(status)) return;
+    if (
+      !status ||
+      !/could not|expired|rejected|failed|unavailable|no payment|insufficient|already joined|waking up|changed before|refused/i.test(
+        status,
+      )
+    )
+      return;
     if (toasted.current === `err:${status}`) return;
     toasted.current = `err:${status}`;
     toast({ tone: "error", title: "Something needs your attention", body: status });
@@ -647,6 +650,17 @@ export function ReadPurchase({
       localStorage.removeItem(storageKey);
     }
     setResult(undefined);
+    setPurchase(undefined);
+    setStatus("");
+  }
+
+  function discardPending() {
+    if (purchase && savedPurchase(storageKey)?.proof === purchase.proof) {
+      localStorage.removeItem(storageKey);
+    } else if (!purchase) {
+      localStorage.removeItem(storageKey);
+    }
+    setOffer(undefined);
     setPurchase(undefined);
     setStatus("");
   }
@@ -692,7 +706,10 @@ export function ReadPurchase({
                 ? "This quote expired. Request a fresh price before signing."
                 : "";
   const isErrorStatus = Boolean(
-    status && /could not|expired|rejected|failed|unavailable|no payment|insufficient|already joined/i.test(status),
+    status &&
+      /could not|expired|rejected|failed|unavailable|no payment|insufficient|already joined|waking up|changed before|refused/i.test(
+        status,
+      ),
   );
 
   return (
@@ -861,6 +878,23 @@ export function ReadPurchase({
           </div>
           <dl className="market-facts">
             <div>
+              <dt>Pool</dt>
+              <dd>
+                <code>{short(purchase.pool)}</code>
+                {purchase.pool !== pool.pool_id ? " (other pool)" : ""}
+              </dd>
+            </div>
+            <div>
+              <dt>Wallet</dt>
+              <dd>
+                <code>{short(purchase.payer)}</code>
+                {walletState.state.account &&
+                purchase.payer.toLowerCase() !== walletState.state.account.toLowerCase()
+                  ? " (other wallet)"
+                  : ""}
+              </dd>
+            </div>
+            <div>
               <dt>Question</dt>
               <dd>{purchase.body.messages[0]?.content}</dd>
             </div>
@@ -876,9 +910,15 @@ export function ReadPurchase({
             )}
           </dl>
           <p className="wallet-note">
-            Your signed EIP-3009 authorization is saved in this browser. It is
-            safe to close or reload this tab while waiting for confirmation.
+            {purchase.statusUrl
+              ? "Your signed EIP-3009 authorization is confirming on the gateway. You can close or reload this tab, or dismiss this check to start another read."
+              : "No settlement operation is queued on the gateway yet. Cancelling clears this saved request so you can request a fresh quote."}
           </p>
+          <div className="purchase-form-actions">
+            <button className="btn" type="button" onClick={discardPending}>
+              {purchase.statusUrl ? "Dismiss pending check" : "Cancel & clear saved request"}
+            </button>
+          </div>
         </div>
       )}
       {status && (
