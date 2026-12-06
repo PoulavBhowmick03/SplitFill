@@ -5,7 +5,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { namehash } from "viem";
 import { createEnsClient, ENS_NAME, readFleet, sepoliaScan, type ReaderStatus } from "./ens";
 import { useToast } from "./toast";
-import { address, getWallet, walletErrorCode } from "./wallet";
+import {
+  address,
+  getWallet,
+  isWalletDisconnected,
+  onWalletChange,
+  requestAccounts,
+  revokeWalletSession,
+  walletErrorCode,
+} from "./wallet";
 
 const CLAIM_API = "/claim-api";
 const SEPOLIA_HEX = "0xaa36a7";
@@ -71,13 +79,21 @@ export function ClaimView() {
   const refreshWallet = useCallback(async () => {
     const wallet = getWallet();
     setInstalled(!!wallet);
-    if (!wallet) return;
+    if (!wallet) {
+      setAccount(undefined);
+      setChain(undefined);
+      return;
+    }
     try {
+      const id = await wallet.request({ method: "eth_chainId" });
+      setChain(typeof id === "string" ? id : undefined);
+      if (isWalletDisconnected()) {
+        setAccount(undefined);
+        return;
+      }
       const accounts = await wallet.request({ method: "eth_accounts" });
       const first = Array.isArray(accounts) ? accounts[0] : undefined;
       setAccount(typeof first === "string" && address.test(first) ? first : undefined);
-      const id = await wallet.request({ method: "eth_chainId" });
-      setChain(typeof id === "string" ? id : undefined);
     } catch {
       setMessage("The wallet could not be read. Reload and try again.");
     }
@@ -89,9 +105,11 @@ export function ClaimView() {
     const update = () => void refreshWallet();
     wallet?.on?.("accountsChanged", update);
     wallet?.on?.("chainChanged", update);
+    const stop = onWalletChange(update);
     return () => {
       wallet?.removeListener?.("accountsChanged", update);
       wallet?.removeListener?.("chainChanged", update);
+      stop();
     };
   }, [refreshWallet]);
 
@@ -145,16 +163,27 @@ export function ClaimView() {
     return () => clearTimeout(timer);
   }, [label, service, fleet]);
 
-  async function connect() {
+  async function connect(forcePrompt = false) {
     const wallet = getWallet();
     if (!wallet) return;
     setBusy("wallet");
     setMessage("");
     try {
-      await wallet.request({ method: "eth_requestAccounts" });
+      await requestAccounts(wallet, forcePrompt);
       await refreshWallet();
     } catch {
       setMessage("The wallet did not connect. You can try again.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function disconnect() {
+    setBusy("wallet");
+    setMessage("");
+    try {
+      await revokeWalletSession(getWallet());
+      setAccount(undefined);
     } finally {
       setBusy("");
     }
@@ -335,26 +364,48 @@ export function ClaimView() {
                     type="button"
                     className="sf-btn sf-btn-sm"
                     disabled={busy === "wallet" || installed === undefined}
-                    onClick={() => void connect()}
+                    onClick={() => void connect(false)}
                   >
                     {busy === "wallet" ? "Connecting…" : "Connect wallet"}
                   </button>
                   <span className="sf-hint">Required to own the subname and sign consent.</span>
                 </div>
-              ) : !onSepolia ? (
-                <div className="sf-inline-row">
-                  <button
-                    type="button"
-                    className="sf-btn sf-btn-sm"
-                    disabled={busy === "wallet"}
-                    onClick={() => void switchToSepolia()}
-                  >
-                    {busy === "wallet" ? "Switching…" : "Switch to Sepolia"}
-                  </button>
-                  <span className="sf-hint">Signatures require Ethereum Sepolia; payments stay on Base Sepolia.</span>
-                </div>
               ) : (
-                <p className="sf-hint">Ready on Ethereum Sepolia. The registrar pays registration gas.</p>
+                <>
+                  {!onSepolia ? (
+                    <div className="sf-inline-row">
+                      <button
+                        type="button"
+                        className="sf-btn sf-btn-sm"
+                        disabled={busy === "wallet"}
+                        onClick={() => void switchToSepolia()}
+                      >
+                        {busy === "wallet" ? "Switching…" : "Switch to Sepolia"}
+                      </button>
+                      <span className="sf-hint">Signatures require Ethereum Sepolia; payments stay on Base Sepolia.</span>
+                    </div>
+                  ) : (
+                    <p className="sf-hint">Ready on Ethereum Sepolia. The registrar pays registration gas.</p>
+                  )}
+                  <div className="sf-inline-row">
+                    <button
+                      type="button"
+                      className="sf-btn sf-btn-sm"
+                      disabled={busy === "wallet"}
+                      onClick={() => void connect(true)}
+                    >
+                      {busy === "wallet" ? "Reconnecting…" : "Reconnect wallet"}
+                    </button>
+                    <button
+                      type="button"
+                      className="sf-btn sf-btn-sm"
+                      disabled={busy === "wallet"}
+                      onClick={() => void disconnect()}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </>
               )}
             </div>
 
