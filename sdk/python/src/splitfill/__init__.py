@@ -4,6 +4,7 @@ from .canonical import TEMPLATE_VERSION, canonical_document, canonical_messages,
 from .client import (
     DEFAULT_MAX_PUBLISH_FEE,
     Client,
+    InLibrary,
     PaymentPolicy,
     PendingOperation,
     Publication,
@@ -15,6 +16,7 @@ from .client import (
 __all__ = [
     "DEFAULT_MAX_PUBLISH_FEE",
     "Client",
+    "InLibrary",
     "PaymentPolicy",
     "PendingOperation",
     "Publication",

@@ -80,10 +80,15 @@ type Offer = {
   limits?: { published_pools: number; max_published_pools: number };
 };
 type Exists = { pool_id: string; next_reader: number; prefix_price: string };
+type Shelf = {
+  library: { id: string; title: string };
+  sections: { pool_id: string; section: string; source: string }[];
+};
 type Stage =
   | { kind: "idle" }
   | { kind: "checking" }
   | { kind: "exists"; pool: Exists }
+  | { kind: "library"; shelf: Shelf }
   | { kind: "quoted"; offer: Offer }
   | { kind: "signing"; offer: Offer; step: "attestation" | "fee" }
   | { kind: "pending"; offer: Offer; tries: number }
@@ -249,6 +254,26 @@ export function PublishView() {
     });
   }
 
+  /** The gateway serves this spec from its own library: send the reader there. */
+  function shelved(status: number, data: unknown): boolean {
+    const shelf = data as Partial<Shelf> & { status?: string };
+    if (
+      status !== 409 ||
+      shelf?.status !== "in_library" ||
+      typeof shelf.library?.id !== "string" ||
+      !Array.isArray(shelf.sections)
+    )
+      return false;
+    const sections = shelf.sections.filter(
+      (item) =>
+        typeof item?.pool_id === "string" &&
+        /^0x[0-9a-fA-F]{64}$/.test(item.pool_id) &&
+        typeof item.section === "string",
+    );
+    setStage({ kind: "library", shelf: { library: shelf.library, sections } });
+    return true;
+  }
+
   function edit(update: () => void) {
     if (busy) return;
     update();
@@ -270,6 +295,7 @@ export function PublishView() {
       if (single.status !== 404) {
         const data = await single.json().catch(() => null);
         const header = single.headers.get("PAYMENT-REQUIRED");
+        if (shelved(single.status, data)) return;
         if (single.status !== 402 || !header) {
           setStage({ kind: "refused", message: problem(single.status, data) });
           return;
@@ -317,6 +343,7 @@ export function PublishView() {
         setStage({ kind: "exists", pool: data });
         return;
       }
+      if (shelved(response.status, data)) return;
       const header = response.headers.get("PAYMENT-REQUIRED");
       if (response.status !== 402 || !header) {
         setStage({ kind: "refused", message: problem(response.status, data) });
@@ -742,6 +769,26 @@ export function PublishView() {
               Buy a read
             </Link>
           </div>
+        </div>
+      )}
+
+      {stage.kind === "library" && (
+        <div className="notice" role="status">
+          <strong>
+            {stage.shelf.library.id} is already in the SplitFill library.
+          </strong>
+          <p>
+            The operator publishes a checked copy, one pool per section, so every reader of this
+            spec shares the same pools. Nothing was signed or paid. Pick the section you want to
+            ask about.
+          </p>
+          <ul className="library-sections">
+            {stage.shelf.sections.map((item) => (
+              <li key={item.pool_id}>
+                <Link href={`/market/?pool=${item.pool_id}`}>{item.section}</Link>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

@@ -16,7 +16,14 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import httpx
-from splitfill import Client, PaymentPolicy, ReadRequest, canonical_document, pool_id
+from splitfill import (
+    Client,
+    InLibrary,
+    PaymentPolicy,
+    ReadRequest,
+    canonical_document,
+    pool_id,
+)
 from eth_account import Account
 from eth_hash.auto import keccak
 
@@ -582,6 +589,87 @@ def main() -> None:
         )
         assert limited.status_code == 429, limited.text
 
+        # 13. The operator serves EIP-9999 from its library. A user who sends their own
+        # copy of it is pointed at the library's pool before any quote or fee.
+        shelf_text = canonical_document(
+            "EIP-9999: Example Upgrade\nSection: Specification\n"
+            "Source: https://eips.ethereum.org/EIPS/eip-9999\n\n## Specification\n\n"
+            + "Clients must check every field in this order before they execute it. "
+            * 3
+        )
+        shelf_id = pool_id(model, shelf_text)
+        chain.send(
+            chain.registry,
+            "register(bytes32,bytes32,string,string)",
+            shelf_id,
+            "0x" + keccak(shelf_text.encode()).hex(),
+            "data:text/plain," + shelf_text,
+            model,
+        )
+        chain.send(chain.registry, "startEpoch(bytes32)", shelf_id)
+        listed = wire.post(
+            "/v1/operator/pools",
+            json={
+                "model": model,
+                "document": shelf_text,
+                "epoch": 1,
+                "library": {
+                    "collection": "EIP",
+                    "number": 9999,
+                    "title": "Example Upgrade",
+                    "section": "Specification",
+                    "slug": "specification",
+                    "source": "https://eips.ethereum.org/EIPS/eip-9999",
+                    "status": "Review",
+                },
+            },
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert listed.status_code == 200, listed.text
+        own_copy = "My copy of EIP-9999, with my own formatting. " * 5
+        for source in (
+            "https://eips.ethereum.org/EIPS/eip-9999",
+            "https://github.com/ethereum/EIPs/blob/master/EIPS/eip-9999.md",
+        ):
+            redirected = wire.post(
+                "/v1/pools",
+                json={"document": own_copy, "model": model, "source": source},
+            )
+            assert redirected.status_code == 409, redirected.text
+            assert redirected.json()["sections"][0]["pool_id"] == shelf_id
+        pasted = "---\neip: 9999\ntitle: Example Upgrade\n---\n\n" + own_copy
+        redirected = wire.post(
+            "/v1/chat/completions",
+            json={
+                **ask,
+                "splitfill": {"publish": {"document": pasted, "model": model}},
+            },
+        )
+        assert redirected.status_code == 409, redirected.text
+        assert redirected.json()["status"] == "in_library"
+        before = balance(Account.from_key(key(2)).address)
+        try:
+            sdk.read_or_create(
+                own_copy,
+                model,
+                "What must clients check?",
+                budget,
+                key(2),
+                source="EIP-9999",
+                max_tokens=8,
+            )
+        except InLibrary as error:
+            assert [item["pool_id"] for item in error.sections] == [shelf_id]
+        else:
+            raise AssertionError("a library spec was published again")
+        assert balance(Account.from_key(key(2)).address) == before
+        # Another spec number is not redirected.
+        other = wire.post(
+            "/v1/pools",
+            json={"document": own_copy, "model": model, "source": "EIP-1"},
+        )
+        assert other.status_code == 402, other.text
+
         report = {
             "network": "Anvil",
             "pool": identity,
@@ -596,6 +684,7 @@ def main() -> None:
                 "resumed_after_restart": True,
                 "founder_claimable_after_reader_2": COST // 2,
             },
+            "library_redirect": shelf_id,
             "register_gas": gas["register"],
             "start_epoch_gas": gas["epoch"],
             "founder_read": first_receipt.transaction,

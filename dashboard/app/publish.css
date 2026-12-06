@@ -252,3 +252,13 @@
 .section-size[data-over] {
   color: var(--warning);
 }
+
+.library-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}

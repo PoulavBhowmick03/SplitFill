@@ -37,6 +37,34 @@ class ProtocolError(ValueError):
     """The gateway response does not satisfy the payment protocol."""
 
 
+class InLibrary(ProtocolError):
+    """The text is a spec the operator already serves as library section pools.
+
+    Nothing was signed or paid. Read one of `sections` instead: each is a dict with
+    pool_id, model, section, slug and source.
+    """
+
+    def __init__(self, data: dict):
+        library = data.get("library") or {}
+        super().__init__(
+            f"{library.get('id', 'this spec')} is in the operator's library: "
+            "read one of its section pools"
+        )
+        self.library = library
+        self.sections: list[dict] = list(data.get("sections") or [])
+
+
+def _in_library(response: httpx.Response) -> None:
+    if response.status_code != 409:
+        return
+    try:
+        data = response.json()
+    except ValueError:
+        return
+    if isinstance(data, dict) and data.get("status") == "in_library":
+        raise InLibrary(data)
+
+
 class ReadAfterPublishFailed(ProtocolError):
     """The publish fee was paid and the pool exists, but the read was refused."""
 
@@ -461,6 +489,7 @@ class Client:
         if source is not None:
             body["source"] = source
         response = self._http.post(self._pools, json=body)
+        _in_library(response)
         if response.status_code == 200:
             return self._existing(response, expected)
         if response.status_code != 402:
@@ -594,6 +623,7 @@ class Client:
             "splitfill": {"publish": spec},
         }
         response = self._http.post(self._endpoint, json=body)
+        _in_library(response)
         if response.status_code in (404, 405):
             # A gateway from before one-payment publishing has no such route.
             raise _NoSinglePayment

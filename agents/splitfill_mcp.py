@@ -26,7 +26,7 @@ from typing import Any, Callable
 import httpx
 from eth_account import Account
 from splitfill import Client, PendingOperation, ReadRequest, SettlementUnknown
-from splitfill import ReadAfterPublishFailed, canonical_document
+from splitfill import InLibrary, ReadAfterPublishFailed, canonical_document
 from splitfill.client import ProtocolError
 from splitfill.publish import content_hash
 from splitfill.identity import (
@@ -426,6 +426,16 @@ class Server:
                     max_tokens=16,
                     wait_seconds=BUY_WAIT_SECONDS,
                 )
+            except InLibrary as error:
+                # Nothing was signed. Point at the library's section pools instead.
+                return {
+                    "in_library": error.library,
+                    "sections": error.sections,
+                    "spent": 0,
+                    "answer": None,
+                    "next": "This spec is in the operator's library. Buy a read of the "
+                    "section you need with buy. Nothing was paid.",
+                }, 0
             except ReadAfterPublishFailed as error:
                 # The fee moved. Count it against the cap and say what happened.
                 fee = error.publication.fee_signed

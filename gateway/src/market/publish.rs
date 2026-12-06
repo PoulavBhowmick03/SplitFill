@@ -37,7 +37,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use super::{Listing, Market, Publisher, add_listing, catalog_error};
+use super::{LibraryEntry, Listing, Market, Publisher, add_listing, catalog_error};
 use crate::{
     ApiError, App, Authorization, BoxError, Config, Hmac, QUOTE_TIMEOUT_SECONDS, Sha256,
     bad_request, confirmed_record, digest, document_with_reference, encode, founder_answer,
@@ -560,6 +560,121 @@ async fn fits(
     ))
 }
 
+/// The EIP or ERC number a publisher's source names, such as
+/// https://eips.ethereum.org/EIPS/eip-7702, a GitHub or raw link to `EIPS/eip-7702.md`
+/// or `ERCS/erc-20.md` in the ethereum repositories, or a bare `EIP-7702` label.
+fn spec_number(source: &str) -> Option<u32> {
+    let text = source.trim().to_ascii_lowercase();
+    let number = |tail: &str| -> Option<u32> {
+        let digits = tail
+            .trim_end_matches('/')
+            .trim_end_matches(".md")
+            .trim_end_matches(".html");
+        (!digits.is_empty() && digits.len() <= 9 && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| digits.parse().ok())
+            .flatten()
+            .filter(|&n| n > 0)
+    };
+    for label in ["eip-", "erc-", "eip ", "erc ", "eip", "erc"] {
+        if let Some(tail) = text.strip_prefix(label)
+            && let Some(found) = number(tail)
+        {
+            return Some(found);
+        }
+    }
+    let path = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
+    let path = path.split(['?', '#']).next()?;
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let file = |folder: &str, name: &str| -> Option<u32> {
+        let prefix = if folder == "eips" { "eip-" } else { "erc-" };
+        (matches!(folder, "eips" | "ercs")).then_some(())?;
+        number(name.strip_prefix(prefix)?)
+    };
+    match parts.as_slice() {
+        ["eips.ethereum.org", folder, name] | ["ercs.ethereum.org", folder, name] => {
+            file(folder, name)
+        }
+        ["github.com", "ethereum", repo, "blob", _, folder, name]
+        | [
+            "raw.githubusercontent.com",
+            "ethereum",
+            repo,
+            _,
+            folder,
+            name,
+        ] if matches!(*repo, "eips" | "ercs") => file(folder, name),
+        _ => None,
+    }
+}
+
+/// The number in a pasted spec's front matter (`---` then `eip: 7702`).
+fn front_matter_number(text: &str) -> Option<u32> {
+    let rest = text.strip_prefix("---\n")?;
+    let front = &rest[..rest.find("\n---")?];
+    front.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        (key.trim() == "eip").then(|| value.trim().parse().ok())?
+    })
+}
+
+/// When a publisher sends a spec the operator already serves as library section pools,
+/// answer 409 with those pools before any quote or fee. A slightly different copy would
+/// split the readers of one spec across pools, and the library copy is reviewed.
+async fn library_redirect(market: &Market, document: &Document) -> Option<Response> {
+    let number = document
+        .source
+        .as_deref()
+        .and_then(spec_number)
+        .or_else(|| front_matter_number(&document.text))?;
+    let catalog = market.catalog.read().await;
+    let mut sections: Vec<(&LibraryEntry, &Arc<App>)> = catalog
+        .library
+        .iter()
+        .filter(|(_, entry)| entry.number == number)
+        .filter_map(|(id, entry)| {
+            catalog
+                .pools
+                .get(id)
+                .and_then(|epochs| epochs.last_key_value())
+                .map(|(_, app)| (entry, app))
+        })
+        .filter(|(_, app)| app.config.pool.model == document.model)
+        .collect();
+    if sections.is_empty() {
+        return None;
+    }
+    sections.sort_by_key(|(entry, _)| entry.position);
+    let (first, _) = sections[0];
+    let listed: Vec<Value> = sections
+        .iter()
+        .map(|(entry, app)| {
+            json!({
+                "pool_id": app.config.pool.id,
+                "model": app.config.pool.model,
+                "section": entry.section,
+                "slug": entry.slug,
+                "source": entry.source,
+            })
+        })
+        .collect();
+    Some(reply(
+        StatusCode::CONFLICT,
+        json!({
+            "error": "this spec is in the operator's library: read one of its section pools",
+            "status": "in_library",
+            "library": {
+                "id": format!("{}-{}", first.collection, first.number),
+                "title": first.title,
+                "number": first.number,
+            },
+            "sections": listed,
+            "charged": false,
+        }),
+    ))
+}
+
 fn limits(publishing: &Publishing, published: usize) -> Value {
     json!({
         "published_pools": published,
@@ -666,6 +781,9 @@ pub(super) async fn create(
     )?;
 
     if !headers.contains_key("payment-signature") {
+        if let Some(response) = library_redirect(&market, &document).await {
+            return Ok(response);
+        }
         check_capacity(published, in_flight, publishing.max)?;
         if let Some(response) = fits(publishing, &document, None, 0).await? {
             return Ok(response);
@@ -746,6 +864,9 @@ pub(super) async fn create(
                     StatusCode::PAYMENT_REQUIRED,
                     "the publish quote expired; request a new one",
                 ))?;
+            if let Some(response) = library_redirect(&market, &document).await {
+                return Ok(response);
+            }
             let terms = fee_terms(config, publishing, &document, deadline)?;
             check_fee(&payment, &terms, publishing.fee, &config.pay_to)?;
             check_rate(&store, &payment.payer, now, publishing.interval)?;
@@ -1278,6 +1399,9 @@ pub(super) async fn publish_read(
         if market.select(&document.id, None).await.is_ok() {
             return read_existing(&market, &document.id, headers, &read).await;
         }
+        if let Some(response) = library_redirect(&market, &document).await {
+            return Ok(response);
+        }
         let store = publishing.store.lock().await;
         let published = market.catalog.read().await.publishers.len();
         let in_flight = in_flight(&store)?;
@@ -1333,6 +1457,9 @@ pub(super) async fn publish_read(
                 let mut headers = headers;
                 headers.remove("payment-signature");
                 return read_existing(&market, &document.id, headers, &read).await;
+            }
+            if let Some(response) = library_redirect(&market, &document).await {
+                return Ok(response);
             }
             let now = unix_time()?;
             let attestation = match spec.attestation {
@@ -1605,6 +1732,42 @@ mod tests {
         assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
         // Without a reported or configured context length there is nothing to check.
         assert!(check_fit(u64::MAX, 128, None).is_none());
+    }
+
+    #[test]
+    fn a_source_or_front_matter_names_the_spec() {
+        for (source, number) in [
+            ("https://eips.ethereum.org/EIPS/eip-7702", Some(7702)),
+            (
+                "https://eips.ethereum.org/EIPS/eip-7702#specification",
+                Some(7702),
+            ),
+            ("https://ercs.ethereum.org/ERCS/erc-20", Some(20)),
+            (
+                "https://github.com/ethereum/EIPs/blob/master/EIPS/eip-8141.md",
+                Some(8141),
+            ),
+            (
+                "https://raw.githubusercontent.com/ethereum/ERCs/master/ERCS/erc-4337.md",
+                Some(4337),
+            ),
+            ("EIP-7702", Some(7702)),
+            ("erc 20", Some(20)),
+            ("https://example.org/EIPS/eip-7702", None),
+            (
+                "https://github.com/someone/EIPs/blob/master/EIPS/eip-1.md",
+                None,
+            ),
+            ("https://eips.ethereum.org/EIPS/eip-0", None),
+            ("my notes on eip-7702", None),
+        ] {
+            assert_eq!(spec_number(source), number, "{source}");
+        }
+        assert_eq!(
+            front_matter_number("---\neip: 7702\ntitle: x\n---\n\nBody"),
+            Some(7702)
+        );
+        assert_eq!(front_matter_number("eip: 7702"), None);
     }
 
     #[tokio::test]

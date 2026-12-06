@@ -59,3 +59,22 @@ Every view of a library pool (`GET /v1/pools`, `GET /v1/pools/{id}`, `GET /v1/po
 ```
 
 The entry survives a gateway restart and an epoch rollover. `bench/market_demo.py` covers publish, labels and restart on Anvil.
+
+## User publishes of a library spec
+
+A user who publishes their own copy of a library spec would split its readers across pools. So before any quote or fee, `POST /v1/pools` and the one-payment `POST /v1/chat/completions` check whether the text names a library spec:
+
+- the `source` is `https://eips.ethereum.org/EIPS/eip-N`, `https://ercs.ethereum.org/ERCS/erc-N`, a GitHub or raw link to `EIPS/eip-N.md` or `ERCS/erc-N.md` in the ethereum repositories, or a bare `EIP-N` or `ERC-N`, or
+- the text starts with front matter that has `eip: N`.
+
+If the gateway has library pools for N on the same model, it answers HTTP 409:
+
+```json
+{"status": "in_library", "library": {"id": "EIP-7702", "title": "...", "number": 7702},
+ "sections": [{"pool_id": "0x...", "model": "splitfill-a", "section": "Specification",
+               "slug": "specification", "source": "https://eips.ethereum.org/EIPS/eip-7702"}],
+ "charged": false}
+```
+
+The exact library text itself is not redirected: it already is the pool. A publish that is already paid for is never redirected, so a retry still completes. The SDK raises `InLibrary` with `.sections`, the MCP `read_or_create` tool returns the sections with `spent: 0`, and `/publish` lists them as links into the market. `bench/publish_demo.py` covers both endpoints, front matter, the SDK, and a number with no library pools.
+

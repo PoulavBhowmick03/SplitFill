@@ -14,7 +14,7 @@ import pytest
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 
-from splitfill import Client, PaymentPolicy, ReadAfterPublishFailed, pool_id
+from splitfill import Client, InLibrary, PaymentPolicy, ReadAfterPublishFailed, pool_id
 from splitfill.client import TRANSFER, ProtocolError, SettlementUnknown
 from splitfill.publish import PUBLISH_STATEMENT, content_hash, publish_typed_data
 from test_client import ASSET, BASE, KEY, RECIPIENT, TRANSACTION, encoded
@@ -607,3 +607,60 @@ def test_mcp_refused_fee_releases_the_reservation(tmp_path) -> None:
     result = call(instance, "read_or_create", ARGS | {"max_amount": FEE + COST})
     assert result["isError"] and "refused to pay" in result["content"][0]["text"]
     assert instance._spent == 0 and signed(gateway) == []
+
+
+class LibraryGateway(Gateway):
+    """The text is a spec the operator already serves as library section pools."""
+
+    SECTIONS = [
+        {
+            "pool_id": "0x" + "b" * 64,
+            "model": MODEL,
+            "section": "Specification",
+            "slug": "specification",
+            "source": "https://eips.ethereum.org/EIPS/eip-7702",
+        }
+    ]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            self.seen.append(request)
+            return httpx.Response(
+                409,
+                json={
+                    "error": "this spec is in the operator's library",
+                    "status": "in_library",
+                    "library": {"id": "EIP-7702", "number": 7702, "title": "x"},
+                    "sections": self.SECTIONS,
+                    "charged": False,
+                },
+            )
+        return super().__call__(request)
+
+
+def test_a_library_spec_is_never_published_or_paid() -> None:
+    for single in (False, True):
+        gateway = LibraryGateway(single=single)
+        with pytest.raises(InLibrary) as raised:
+            client(gateway).read_or_create(
+                DOCUMENT,
+                MODEL,
+                "Who spoke?",
+                policy(FEE + COST),
+                KEY,
+                source="https://eips.ethereum.org/EIPS/eip-7702",
+            )
+        assert raised.value.sections == LibraryGateway.SECTIONS
+        assert raised.value.library["id"] == "EIP-7702"
+        assert signed(gateway) == []
+
+
+def test_mcp_read_or_create_points_at_the_library(tmp_path) -> None:
+    gateway = LibraryGateway(single=True)
+    instance = server(tmp_path, gateway, cap=200_000)
+    result = call(instance, "read_or_create", ARGS | {"max_amount": FEE + COST})
+    assert not result["isError"], result
+    out = data(result)
+    assert out["spent"] == 0 and out["sections"] == LibraryGateway.SECTIONS
+    assert out["session_cap_left"] == 200_000
+    assert signed(gateway) == []
