@@ -121,13 +121,19 @@ class ReadRequest(BaseModel):
     model: str
     question: str = Field(min_length=1)
     max_tokens: int = Field(default=128, ge=1, le=1024)
+    # Ask the model to quote the lines it relied on. The gateway checks each quote
+    # against the document and reports it in splitfill.quotes.
+    cite: bool = False
 
     def body(self) -> dict:
-        return {
+        body = {
             "model": self.model,
             "messages": [{"role": "user", "content": self.question}],
             "max_tokens": self.max_tokens,
         }
+        if self.cite:
+            body["splitfill"] = {"cite": True}
+        return body
 
 
 class Terms(BaseModel):

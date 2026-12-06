@@ -103,3 +103,23 @@ def test_tokenize_reports_count_and_context_length_like_vllm():
     ).json()
     assert body["count"] == 3 == len(body["tokens"])
     assert body["max_model_len"] == 64
+
+
+def test_quotes_one_real_and_one_invented_line_when_asked():
+    c = client()
+    messages = [
+        {"role": "system", "content": "\nFirst real line.\nSecond line."},
+        {"role": "user", "content": 'Why? Quote lines starting with "> ".'},
+    ]
+    text = c.post("/v1/chat/completions", json={"messages": messages}).json()
+    reply = text["choices"][0]["message"]["content"]
+    assert reply.splitlines() == [
+        "ok",
+        "> First real line.",
+        "> This sentence is not in the document at all.",
+    ]
+    plain = c.post(
+        "/v1/chat/completions",
+        json={"messages": [messages[0], {"role": "user", "content": "Why?"}]},
+    ).json()
+    assert plain["choices"][0]["message"]["content"] == "ok"

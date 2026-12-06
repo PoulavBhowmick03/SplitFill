@@ -204,6 +204,23 @@ def build_app(engine: Engine, max_model_len: int = 12288) -> FastAPI:
         # Same fields as vLLM's /tokenize.
         return {"count": len(tokens), "max_model_len": max_model_len, "tokens": tokens}
 
+    def answer(body: dict) -> str:
+        """`ok`, or, when asked to quote (the gateway's splitfill.cite instruction),
+        one real line of the system text and one invented line, so a client can see
+        both outcomes of the quote check."""
+        messages = [m for m in body.get("messages", []) if isinstance(m, dict)]
+        asked = any(
+            m.get("role") == "user" and 'starting with "> "' in str(m.get("content"))
+            for m in messages
+        )
+        system = next(
+            (str(m.get("content")) for m in messages if m.get("role") == "system"), ""
+        )
+        line = next((part.strip() for part in system.splitlines() if part.strip()), "")
+        if not asked or not line:
+            return "ok"
+        return f"ok\n> {line}\n> This sentence is not in the document at all."
+
     @app.post("/v1/chat/completions")
     def chat(body: dict):
         r = engine.process(content(body), body.get("cache_salt"))
@@ -212,7 +229,7 @@ def build_app(engine: Engine, max_model_len: int = 12288) -> FastAPI:
             {
                 "index": 0,
                 "finish_reason": "stop",
-                "message": {"role": "assistant", "content": "ok"},
+                "message": {"role": "assistant", "content": answer(body)},
             }
         ]
         return out

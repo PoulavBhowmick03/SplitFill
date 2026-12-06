@@ -402,9 +402,34 @@ def main() -> None:
         assert [pool.pool_id for pool in sdk.find_section(9999, "spec")] == [
             shelf[1]["pool_id"]
         ]
+        # A paid read of a library section cites its source and checks quotes.
+        reader = Account.from_mnemonic(MNEMONIC, account_path="m/44'/60'/0'/0/2")
+        cited_request = ReadRequest(
+            pool_id=shelf[1]["pool_id"],
+            model=model,
+            question="What must clients check?",
+            max_tokens=8,
+            cite=True,
+        )
+        cited_read = sdk.sign(sdk.quote(cited_request), policy, reader.key)
+        cited_output, _ = sdk.submit(cited_read)
+        citation = cited_output["splitfill"]["citation"]
+        assert citation["pool_id"] == shelf[1]["pool_id"]
+        assert citation["content_hash"] == served["content_hash"]
+        assert citation["library"] == "EIP-9999"
+        assert citation["section"] == "Specification"
+        assert citation["source"] == "https://eips.ethereum.org/EIPS/eip-9999"
+        assert citation["document"] == f"/v1/pools/{shelf[1]['pool_id']}/document"
+        # The simulator quotes one real line of the text and one invented line.
+        quotes = cited_output["splitfill"]["quotes"]
+        assert [quote["found"] for quote in quotes] == [True, False], quotes
+        assert quotes[0]["text"] == "EIP-9999: Example Upgrade"
+        assert cited_output["splitfill"]["quotes_verified"] is False
         stop(process)
         process = gateway()
         assert library_views() == views
+        # The stored answer, citation included, survives the restart.
+        assert sdk.submit(cited_read)[0]["splitfill"] == cited_output["splitfill"]
         report = {
             "network": "Anvil",
             "inference": "real vLLM" if args.url else "mock-vLLM",
@@ -416,6 +441,7 @@ def main() -> None:
             "stale_quote_status": 410,
             "receipts_survived_restart": True,
             "library_pools": [item["pool_id"] for item in shelf],
+            "cited_answer": cited_output["splitfill"]["citation"],
             "engine_eviction_observed": args.force_eviction,
             "first_submit_ms": first_ms,
             "second_submit_ms": second_ms,

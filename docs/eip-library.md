@@ -78,3 +78,22 @@ If the gateway has library pools for N on the same model, it answers HTTP 409:
 
 The exact library text itself is not redirected: it already is the pool. A publish that is already paid for is never redirected, so a retry still completes. The SDK raises `InLibrary` with `.sections`, the MCP `read_or_create` tool returns the sections with `spent: 0`, and `/publish` lists them as links into the market. `bench/publish_demo.py` covers both endpoints, front matter, the SDK, and a number with no library pools.
 
+## Cited answers
+
+Every paid answer carries `splitfill.citation`:
+
+```json
+"citation": {
+  "pool_id": "0x...", "epoch": 1, "content_hash": "0x...",
+  "document": "/v1/pools/0x.../document",
+  "library": "EIP-7702", "title": "Set Code for EOAs", "section": "Specification",
+  "source": "https://eips.ethereum.org/EIPS/eip-7702", "reviewed": true
+}
+```
+
+A user pool cites its publisher's source label with `source_checked: false` and `reviewed: false`. An operator pool outside the library cites only the pool, epoch, hash and document path.
+
+With `splitfill.cite: true` in the request (`ReadRequest(cite=True)` in the SDK), the gateway adds one sentence after the question asking the model to quote the lines it relied on as `> ` lines. The sentence comes after the document, so the cached prefix does not change.
+
+The gateway then checks every quote in the answer, asked for or not: each `> ` line and each span in double quotes of 12 to 500 characters, at most 8. A quote is `found` when its words appear in the document in the same order, ignoring case, spacing, Markdown emphasis and code marks. The answer reports them as `splitfill.quotes: [{text, found}]` and `quotes_verified` (true only if all were found). A found quote proves the words are in the pool's document, not that the answer uses them correctly. The citation and the check are stored with the answer, so a replayed receipt returns them unchanged. A rollover keeps the library entry, so the next epoch cites the same source.
+

@@ -188,8 +188,29 @@ impl Listing {
             template.pool.cost,
             self.epoch,
         )?;
+        config.pool.source = self.citation_source();
         config.database = path.join(format!("{}-{}.sqlite3", config.pool.id, self.epoch));
         build_app(config).await
+    }
+
+    /// What answers from this pool cite as their source.
+    fn citation_source(&self) -> Option<Value> {
+        if let Some(entry) = &self.library {
+            return Some(json!({
+                "library": format!("{}-{}", entry.collection, entry.number),
+                "title": entry.title,
+                "section": entry.section,
+                "source": entry.source,
+                "reviewed": true,
+            }));
+        }
+        self.publisher.as_ref().map(|publisher| {
+            json!({
+                "source": publisher.source,
+                "source_checked": false,
+                "reviewed": false,
+            })
+        })
     }
 }
 
@@ -365,6 +386,13 @@ async fn add_listing(
         }
         None => None,
     };
+    // A rollover keeps the pool's library entry or publisher, so the new epoch's
+    // answers cite the same source and the catalog file records it.
+    let mut listing = listing;
+    if listing.library.is_none() && listing.publisher.is_none() {
+        listing.library = catalog.library.get(&id).cloned();
+        listing.publisher = catalog.publishers.get(&id).cloned();
+    }
     let app = listing
         .build(&market.template, &market.path)
         .await

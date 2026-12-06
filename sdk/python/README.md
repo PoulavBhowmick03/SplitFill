@@ -24,6 +24,8 @@ If the client raises `SettlementUnknown`, retain the original signed read. When 
 
 `Client.sections(7702)` lists the operator's library pools for one EIP or ERC in reading order, and `Client.find_section(7702, "specification")` returns the matching ones (exact slug first, else a substring of the name). Each `Pool` from the library carries `pool.library` with the spec number, section, source and status. Both spend nothing.
 
+`ReadRequest(..., cite=True)` asks the model to quote the lines it relied on. Every answer's `splitfill.citation` names the pool, epoch, content hash and document path (plus the spec, section and source for a library pool), and `splitfill.quotes` lists each quote with `found` after the gateway checks it against the document.
+
 `Client.read_or_create(document, model, question, policy, private_key)` looks the text up. If it has no pool, it publishes it and reads as reader 1 at the full price. When the gateway offers it (a `kind: "publish_read"` quote), that is one payment of C + fee. Otherwise, for a gateway that answers 404, it pays the fee, waits for the pool to open, then buys the read. Either way it checks that the quote names this exact text, that cost and fee add up to the amount, and that the fee is at most `max_fee` (default `DEFAULT_MAX_PUBLISH_FEE`, 10000). It signs the publisher attestation itself. `policy.max_amount` bounds the fee and the read together. The result says `single_payment`. `Client.publish(...)` does only the publishing step.
 
 A fee that is still confirming is never signed twice: the client resends the same signed request. If it still has no answer, it raises `SettlementUnknown`. If the fee was paid but the read was refused, it raises `ReadAfterPublishFailed` with the publication.

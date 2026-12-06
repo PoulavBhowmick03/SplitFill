@@ -1,3 +1,4 @@
+mod citation;
 mod fees;
 pub mod identity;
 mod ledger;
@@ -52,6 +53,9 @@ struct Pool {
     document: String,
     content_hash: String,
     epoch: u64,
+    /// Where the text comes from, for citations: a library spec and section, or a
+    /// publisher's unchecked source label. None for the operator's plain pools.
+    source: Option<Value>,
 }
 
 impl Pool {
@@ -81,6 +85,7 @@ impl Pool {
             document: document.to_owned(),
             content_hash: format!("0x{}", digest(document.as_bytes())),
             epoch,
+            source: None,
         })
     }
 }
@@ -651,6 +656,16 @@ fn upstream_request(config: &Config, headers: &HeaderMap, body: &Value) -> Resul
         ));
     }
     let (question, max_tokens) = read_question(body)?;
+    let cite = match &body["splitfill"]["cite"] {
+        Value::Null => false,
+        Value::Bool(cite) => *cite,
+        _ => return Err(bad_request("splitfill.cite must be true or false")),
+    };
+    let question = if cite {
+        format!("{question}{}", citation::CITE_INSTRUCTION)
+    } else {
+        question.to_owned()
+    };
     Ok(json!({
         "model": config.pool.model,
         "messages": [
@@ -723,6 +738,7 @@ async fn founder_answer(app: &App, read: &Value, key: &str) -> Result<Value, Api
         "prefix_paid": app.config.pool.cost.to_string(),
         "inference_ms": started.elapsed().as_millis(),
     });
+    citation::annotate(&mut output, &app.config.pool);
     Ok(output)
 }
 
@@ -1116,6 +1132,7 @@ async fn chat(
         "prefix_paid": amount.to_string(),
         "inference_ms": inference_started.elapsed().as_millis(),
     });
+    citation::annotate(&mut output, &config.pool);
     if let Some(residency) = residency {
         output["splitfill"]["cache_residency_before"] = json!(residency);
     }
