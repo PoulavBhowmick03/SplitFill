@@ -76,7 +76,7 @@ just ens-apply /tmp/fleet-calls.json
 
 **Checked on Sepolia by simulation (nothing sent):** the owner wallet can write the gateway records, and can write records for subnames such as `reader-1.splitfill.eth` on the parent's resolver. The Universal Resolver already routes those subnames to that resolver. So record-only subnames resolve without registering them.
 
-**Open question:** whether the ENS prize counts record-only subnames as "registered". Owned subnames (a subregistry attached to the parent, one `register()` per reader) would settle that. They are not built.
+**Resolved:** the readers are not record-only. Section 7 builds owned subnames: a UserRegistry under the parent, one `register()` per reader, each owned by its own wallet. `just ens-check` verifies it live on Sepolia.
 
 ## 6. Delegating one record to an agent (Enhanced Access Control)
 

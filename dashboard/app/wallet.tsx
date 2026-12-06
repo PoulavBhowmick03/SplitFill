@@ -6,6 +6,72 @@ import { useToast } from "./toast";
 export const address = /^0x[0-9a-fA-F]{40}$/;
 export const hash = /^0x[0-9a-fA-F]{64}$/;
 const short = (value: string) => `${value.slice(0, 6)}…${value.slice(-4)}`;
+const DISCONNECTED_KEY = "splitfill.wallet.disconnected";
+const WALLET_EVENT = "splitfill:wallet";
+
+export function isWalletDisconnected() {
+  try {
+    return typeof window !== "undefined" && localStorage.getItem(DISCONNECTED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setWalletDisconnected(disconnected: boolean) {
+  try {
+    if (disconnected) localStorage.setItem(DISCONNECTED_KEY, "1");
+    else localStorage.removeItem(DISCONNECTED_KEY);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(WALLET_EVENT));
+  }
+}
+
+export function onWalletChange(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === DISCONNECTED_KEY) listener();
+  };
+  window.addEventListener(WALLET_EVENT, listener);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(WALLET_EVENT, listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export async function requestAccounts(wallet: Wallet, forcePrompt = false) {
+  if (forcePrompt) {
+    try {
+      await wallet.request({
+        method: "wallet_requestPermissions",
+        params: [{ eth_accounts: {} }],
+      });
+    } catch (error) {
+      const code = walletErrorCode(error);
+      if (code === 4001) throw error;
+      await wallet.request({ method: "eth_requestAccounts" });
+    }
+  } else {
+    await wallet.request({ method: "eth_requestAccounts" });
+  }
+  setWalletDisconnected(false);
+}
+
+export async function revokeWalletSession(wallet?: Wallet) {
+  setWalletDisconnected(true);
+  if (!wallet) return;
+  try {
+    await wallet.request({
+      method: "wallet_revokePermissions",
+      params: [{ eth_accounts: {} }],
+    });
+  } catch {
+    // Wallets without EIP-2255 wallet_revokePermissions still stay disconnected in app state.
+  }
+}
 
 export type Network = {
   network: string;
@@ -46,6 +112,8 @@ export function walletErrorCode(error: unknown) {
 }
 
 export async function walletAccount(wallet: Wallet, network: Network) {
+  if (isWalletDisconnected())
+    throw new Error("Connect your Ethereum wallet first.");
   const accounts = await wallet.request({ method: "eth_accounts" });
   const account = Array.isArray(accounts) ? accounts[0] : undefined;
   if (typeof account !== "string" || !address.test(account))
@@ -92,17 +160,19 @@ export function useWallet(network: Network) {
     }
     const next: WalletState = { installed: true };
     try {
-      const accounts = await wallet.request({ method: "eth_accounts" });
       const rawChain = await wallet.request({ method: "eth_chainId" });
       if (typeof rawChain === "string") next.chain = rawChain;
-      if (
-        Array.isArray(accounts) &&
-        typeof accounts[0] === "string" &&
-        address.test(accounts[0])
-      ) {
-        next.account = accounts[0];
-        if (next.chain === chainId(network))
-          next.balance = await tokenBalance(wallet, network, next.account);
+      if (!isWalletDisconnected()) {
+        const accounts = await wallet.request({ method: "eth_accounts" });
+        if (
+          Array.isArray(accounts) &&
+          typeof accounts[0] === "string" &&
+          address.test(accounts[0])
+        ) {
+          next.account = accounts[0];
+          if (next.chain === chainId(network))
+            next.balance = await tokenBalance(wallet, network, next.account);
+        }
       }
     } catch {
       if (version === check.current)
@@ -119,10 +189,12 @@ export function useWallet(network: Network) {
     update();
     wallet?.on?.("accountsChanged", update);
     wallet?.on?.("chainChanged", update);
+    const stop = onWalletChange(update);
     return () => {
       ++check.current;
       wallet?.removeListener?.("accountsChanged", update);
       wallet?.removeListener?.("chainChanged", update);
+      stop();
     };
   }, [refresh]);
 
@@ -133,12 +205,9 @@ export function useWallet(network: Network) {
     setNotice("");
     try {
       if (action === "reconnect") {
-        await wallet.request({
-          method: "wallet_requestPermissions",
-          params: [{ eth_accounts: {} }],
-        });
+        await requestAccounts(wallet, true);
       } else if (action === "connect") {
-        await wallet.request({ method: "eth_requestAccounts" });
+        await requestAccounts(wallet, false);
       } else {
         const target = { chainId: chainId(network) };
         try {
@@ -173,7 +242,20 @@ export function useWallet(network: Network) {
       setWorking(false);
     }
   }
-  return { state, notice, working, refresh, connect };
+
+  async function disconnect() {
+    const wallet = getWallet();
+    setWorking(true);
+    setNotice("");
+    try {
+      await revokeWalletSession(wallet);
+      await refresh();
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return { state, notice, working, refresh, connect, disconnect };
 }
 
 export function WalletOnboarding({
@@ -188,7 +270,7 @@ export function WalletOnboarding({
   onReconnect?: () => void;
 }) {
   const toast = useToast();
-  const { state, notice, working, connect, refresh } = wallet;
+  const { state, notice, working, connect, disconnect, refresh } = wallet;
   const correct = state.chain === chainId(network);
   const insufficient =
     state.balance !== undefined &&
@@ -274,17 +356,27 @@ export function WalletOnboarding({
               Refresh balance
             </button>
           )}
-          {state.account && onReconnect && (
-            <button
-              className="btn"
-              type="button"
-              disabled={working}
-              onClick={async () => {
-                if (await connect("reconnect")) onReconnect();
-              }}
-            >
-              Reconnect wallet
-            </button>
+          {state.account && (
+            <>
+              <button
+                className="btn"
+                type="button"
+                disabled={working}
+                onClick={async () => {
+                  if (await connect("reconnect")) onReconnect?.();
+                }}
+              >
+                {working ? "Reconnecting…" : "Reconnect wallet"}
+              </button>
+              <button
+                className="btn"
+                type="button"
+                disabled={working}
+                onClick={() => void disconnect()}
+              >
+                Disconnect
+              </button>
+            </>
           )}
         </div>
       )}

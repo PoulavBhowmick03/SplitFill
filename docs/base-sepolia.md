@@ -154,3 +154,16 @@ The first publish attempt failed. `x402.org/facilitator/verify` returned valid, 
 
 The dashboard shows this run on the Agents page as a recorded run (`dashboard/public/agent-run.json` is the agent's own output).
 
+## Publish and read in one payment (2026-12-05)
+
+The one-payment flow from `ishita/publish-and-read` is deployed. One run through `https://www.splitfill.xyz`, using the SDK `read_or_create` against the live x402.org facilitator:
+
+- A fresh wallet `0xa564…899f` published a public-domain text (the opening of the Declaration of Independence) and read it first. It signed one authorization of 110000 units: the 100000 prefix price plus the 10000 fee. Its balance fell from 300000 to 190000.
+- The receipt reports `amount 110000`, `publishFee 10000` and `readCost 100000`, and the SDK reports `single_payment: true`.
+- The vault recorded reader 1 at `paid` 100000, so the 10000 fee stayed with the operator and never entered the vault. `ReadRecorded` for pool `0x5251…23d4` shows `index 1`, `paid 100000`.
+- Payment: [`0x5981…839d`](https://sepolia.basescan.org/tx/0x59812c940f6f187365e6a8528ba1a90797fb2f06b2811642c8b9b2b56cab839d). Registration: [`0x1012…904d`](https://sepolia.basescan.org/tx/0x1012ee64e90efc6cf7ac97230fdec4fc5fbe22ed8c83aef533dab31e31c1904d). Epoch start: [`0x77a1…03ec`](https://sepolia.basescan.org/tx/0x77a1b6c26e606d3f079508627316a16a9d09a468538a3b42a6ed9f36740403ec). Vault record: [`0x26db…d35b`](https://sepolia.basescan.org/tx/0x26db79ba00f58d468116383705e9c5f4e57c8c69b160963eb8a667f88153d35b).
+- A second wallet then called `read_or_create` with the same text. It found the pool, paid no fee, and read as reader 2 for 50000 (C/2) in 14 seconds. The SDK reported `published: false`.
+- Preflight passed all eight checks before the run, with the GPU warm.
+
+Not tested: the browser `/publish` page against the live gateway with a real wallet extension, and the path where inference fails after payment. One gap Ishita flagged stays open: if another wallet becomes reader 1 between registration and the founder's vault record, the founder paid for no read, and there is no refund path. Only an operator hand-listing the same document in that window can cause it.
+

@@ -2,15 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "./toast";
-import { address, getWallet } from "./wallet";
+import {
+  address,
+  getWallet,
+  isWalletDisconnected,
+  onWalletChange,
+  requestAccounts,
+  revokeWalletSession,
+} from "./wallet";
 
 const links = [
   { href: "/", match: "/", label: "Overview" },
   { href: "/market/", match: "/market", label: "Market" },
-  { href: "/claim/", match: "/claim", label: "Claim" },
   { href: "/publish/", match: "/publish", label: "Publish" },
+  { href: "/claim/", match: "/claim", label: "Claim" },
   { href: "/agents/", match: "/agents", label: "Agents" },
   { href: "/pool/", match: "/pool", label: "Pool" },
   { href: "/docs/", match: "/docs", label: "Docs" },
@@ -33,44 +40,69 @@ export function SiteHeader() {
   const [account, setAccount] = useState<string>();
   const [chain, setChain] = useState<string>();
   const [installed, setInstalled] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const readWallet = useCallback(async () => {
+    const wallet = getWallet();
+    if (!wallet) {
+      setInstalled(false);
+      setAccount(undefined);
+      setChain(undefined);
+      return;
+    }
+    setInstalled(true);
+    try {
+      const chainHex = await wallet.request({ method: "eth_chainId" });
+      setChain(typeof chainHex === "string" ? chainHex : undefined);
+      if (isWalletDisconnected()) {
+        setAccount(undefined);
+        return;
+      }
+      const accounts = await wallet.request({ method: "eth_accounts" });
+      const first = Array.isArray(accounts) ? accounts[0] : undefined;
+      setAccount(typeof first === "string" && address.test(first) ? first : undefined);
+    } catch {
+      setAccount(undefined);
+    }
+  }, []);
 
   useEffect(() => {
     const wallet = getWallet();
-    if (!wallet) return;
-    setInstalled(true);
-    const read = async () => {
-      try {
-        const accounts = await wallet.request({ method: "eth_accounts" });
-        const first = Array.isArray(accounts) ? accounts[0] : undefined;
-        setAccount(typeof first === "string" && address.test(first) ? first : undefined);
-        const chainHex = await wallet.request({ method: "eth_chainId" });
-        setChain(typeof chainHex === "string" ? chainHex : undefined);
-      } catch {
-        setAccount(undefined);
-      }
-    };
-    void read();
     const update = () => {
-      void read();
+      void readWallet();
     };
-    wallet.on?.("accountsChanged", update);
-    wallet.on?.("chainChanged", update);
+    update();
+    wallet?.on?.("accountsChanged", update);
+    wallet?.on?.("chainChanged", update);
+    const stop = onWalletChange(update);
     return () => {
-      wallet.removeListener?.("accountsChanged", update);
-      wallet.removeListener?.("chainChanged", update);
+      wallet?.removeListener?.("accountsChanged", update);
+      wallet?.removeListener?.("chainChanged", update);
+      stop();
     };
-  }, []);
+  }, [readWallet]);
 
-  async function handleWalletClick() {
-    if (account) {
-      try {
-        await navigator.clipboard.writeText(account);
-        toast({ tone: "success", title: "Wallet address copied", body: account });
-      } catch {
-        toast({ tone: "error", title: "Could not copy", body: account });
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
       }
-      return;
-    }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  async function handleConnect(forcePrompt = false) {
     const wallet = getWallet();
     if (!wallet) {
       toast({
@@ -80,16 +112,38 @@ export function SiteHeader() {
       });
       return;
     }
+    setBusy(true);
     try {
-      const accounts = await wallet.request({ method: "eth_requestAccounts" });
-      const first = Array.isArray(accounts) ? accounts[0] : undefined;
-      if (typeof first === "string" && address.test(first)) {
-        setAccount(first);
-      }
-      const chainHex = await wallet.request({ method: "eth_chainId" });
-      if (typeof chainHex === "string") setChain(chainHex);
+      await requestAccounts(wallet, forcePrompt);
+      await readWallet();
+      setMenuOpen(false);
     } catch {
       toast({ tone: "error", title: "Wallet connection cancelled" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopy() {
+    if (!account) return;
+    setMenuOpen(false);
+    try {
+      await navigator.clipboard.writeText(account);
+      toast({ tone: "success", title: "Wallet address copied", body: account });
+    } catch {
+      toast({ tone: "error", title: "Could not copy", body: account });
+    }
+  }
+
+  async function handleDisconnect() {
+    setBusy(true);
+    setMenuOpen(false);
+    try {
+      await revokeWalletSession(getWallet());
+      setAccount(undefined);
+      toast({ tone: "info", title: "Wallet disconnected" });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -128,10 +182,67 @@ export function SiteHeader() {
             <span className={`sf-dot${net.live ? "" : " muted"}`} aria-hidden="true" />
             <span>{net.text}</span>
           </span>
-          <button type="button" className="sf-wallet-pill" onClick={() => void handleWalletClick()}>
-            <span className={`sf-dot${account ? "" : " muted"}`} aria-hidden="true" />
-            <span>{account ? short(account) : installed ? "Connect wallet" : "Wallet"}</span>
-          </button>
+
+          {account ? (
+            <div className="sf-wallet-wrap" ref={menuRef}>
+              <button
+                type="button"
+                className="sf-wallet-pill"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                disabled={busy}
+                onClick={() => setMenuOpen((open) => !open)}
+              >
+                <span className="sf-dot" aria-hidden="true" />
+                <span>{short(account)}</span>
+                <span className="sf-wallet-caret" aria-hidden="true">▾</span>
+              </button>
+
+              {menuOpen && (
+                <div className="sf-wallet-menu" role="menu" aria-label="Wallet actions">
+                  <div className="sf-wallet-menu-head">
+                    <span className="sf-mono-sm" style={{ color: "var(--ink)" }}>
+                      {short(account)}
+                    </span>
+                    <span className="sf-mono-sm" style={{ color: "var(--subtle)" }}>
+                      {net.text}
+                    </span>
+                  </div>
+                  <button type="button" role="menuitem" className="sf-wallet-menu-item" onClick={() => void handleCopy()}>
+                    Copy address
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="sf-wallet-menu-item"
+                    disabled={busy}
+                    onClick={() => void handleConnect(true)}
+                  >
+                    Reconnect / switch account
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="sf-wallet-menu-item danger"
+                    disabled={busy}
+                    onClick={() => void handleDisconnect()}
+                  >
+                    Disconnect
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="sf-wallet-pill"
+              disabled={busy}
+              onClick={() => void handleConnect(false)}
+            >
+              <span className="sf-dot muted" aria-hidden="true" />
+              <span>{busy ? "Connecting…" : installed ? "Connect wallet" : "Wallet"}</span>
+            </button>
+          )}
         </div>
       </div>
 
