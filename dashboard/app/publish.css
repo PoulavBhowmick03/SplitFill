@@ -16,6 +16,15 @@
   border-bottom: 1px solid var(--outline-subtle);
 }
 
+.row-head > div {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.row-head > .badge {
+  flex: none;
+}
+
 .row-head h2 {
   font-family: var(--font-display);
   font-size: 20px;
@@ -220,4 +229,26 @@
 .import-link input {
   flex: 1 1 280px;
   min-width: 0;
+}
+
+.section-picker {
+  display: grid;
+  gap: 8px;
+}
+
+.section-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.section-size {
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.section-size[data-over] {
+  color: var(--warning);
 }

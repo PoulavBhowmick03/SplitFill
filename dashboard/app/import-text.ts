@@ -32,20 +32,35 @@ export function htmlToText(html: string): string {
   let body = html;
   const main = /<(main|article)\b[^>]*>([\s\S]*?)<\/\1>/i.exec(body);
   if (main) body = main[2];
+  // Code keeps its lines and indentation, fenced so a `#` comment in it is not read as a heading.
+  const code: string[] = [];
+  const decode = (text: string) =>
+    text
+      .replace(/&(?:amp|lt|gt|quot|apos|nbsp|ndash|mdash|#39);/g, (entity) => ENTITIES[entity] ?? entity)
+      .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
   body = body
     .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_, inner: string) => {
+      code.push(decode(inner.replace(/<[^>]+>/g, "")).replace(/^\n+|\s+$/g, ""));
+      return `\n\n\u0000${code.length - 1}\u0000\n\n`;
+    })
     .replace(/<(script|style|noscript|template|svg|nav|footer|header|aside|form)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level: string, inner: string) => {
+      const title = inner.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      return title ? `\n\n${"#".repeat(Number(level))} ${title}\n\n` : "\n\n";
+    })
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|section|li|tr|h[1-6]|blockquote|pre|table|ul|ol)>/gi, "\n\n")
     .replace(/<[^>]+>/g, " ")
     .replace(/&(?:amp|lt|gt|quot|apos|nbsp|ndash|mdash|#39);/g, (entity) => ENTITIES[entity] ?? entity)
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)));
-  return body
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
+  const text = body
     .split("\n")
     .map((line) => line.replace(/[ \t ]+/g, " ").trim())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+  return text.replace(/\u0000(\d+)\u0000/g, (_, index: string) => "```\n" + code[Number(index)] + "\n```");
 }
 
 export type UrlCheck = { ok: true; url: URL } | { ok: false; reason: string };
@@ -81,6 +96,39 @@ export function trimToBytes(text: string, max: number): string {
   if (paragraph >= floor) cut = cut.slice(0, paragraph);
   else if (sentence >= floor) cut = cut.slice(0, sentence + 1);
   return cut.trimEnd();
+}
+
+export type Section = { title: string; text: string; bytes: number };
+
+const HEADING = /^(#{1,6})[ \t]+(.+?)[ \t#]*$/;
+
+/**
+ * Split Markdown (or a page after htmlToText, which keeps headings as `#` lines) at its main
+ * headings: the shallowest level that appears at least twice. Text before the first one becomes
+ * "Opening". Fenced code is skipped, so a `#` comment in a code block is not a heading.
+ */
+export function splitSections(text: string): Section[] {
+  const lines = text.split("\n");
+  const headings: { line: number; level: number; title: string }[] = [];
+  let fenced = false;
+  lines.forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const match = fenced ? null : HEADING.exec(line);
+    if (match) headings.push({ line: index, level: match[1].length, title: match[2].trim() });
+  });
+  const counts = new Map<number, number>();
+  for (const heading of headings) counts.set(heading.level, (counts.get(heading.level) ?? 0) + 1);
+  const level = [...counts.keys()].sort((a, b) => a - b).find((key) => (counts.get(key) ?? 0) >= 2);
+  if (level === undefined) return [];
+  const starts = headings.filter((heading) => heading.level === level);
+  const sections: Section[] = [];
+  const add = (title: string, from: number, to: number) => {
+    const body = lines.slice(from, to).join("\n").trim();
+    if (body) sections.push({ title, text: body, bytes: byteLength(body) });
+  };
+  add("Opening", 0, starts[0].line);
+  starts.forEach((heading, index) => add(heading.title, heading.line, starts[index + 1]?.line ?? lines.length));
+  return sections;
 }
 
 export class ImportError extends Error {}

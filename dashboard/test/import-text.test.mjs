@@ -8,6 +8,7 @@ import {
   importFromFile,
   importFromUrl,
   looksBinary,
+  splitSections,
   trimToBytes,
 } from "../app/import-text.ts";
 
@@ -16,7 +17,7 @@ test("htmlToText keeps the article, drops the furniture, and decodes entities", 
     <nav>Home</nav><main><h1>Title &amp; more</h1><p>First   paragraph.</p><p>Second<br>line &#8212; done.</p></main>
     <footer>copyright</footer></body></html>`;
   const text = htmlToText(html);
-  assert.equal(text, "Title & more\n\nFirst paragraph.\n\nSecond\nline — done.");
+  assert.equal(text, "# Title & more\n\nFirst paragraph.\n\nSecond\nline — done.");
   assert.ok(!text.includes("alert") && !text.includes("Home") && !text.includes("copyright"));
 });
 
@@ -80,4 +81,26 @@ test("an uploaded file is read as text, and a binary or huge file is refused", a
   await assert.rejects(() => importFromFile(file("a.pdf", "%PDF\u0000")), /not text/);
   await assert.rejects(() => importFromFile(file("big.txt", "x", 2_000_000)), /over 1 MB/);
   await assert.rejects(() => importFromFile(file("empty.txt", "   ")), /no readable text/);
+});
+
+test("splitSections cuts at the main headings and skips code", () => {
+  const doc = "---\neip: 1\n---\n\n# Title\n\n## Abstract\nShort.\n\n## Specification\n```\n# not a heading\n```\n### Detail\nMore.\n\n## Security\nCare.";
+  const sections = splitSections(doc);
+  assert.deepEqual(sections.map((s) => s.title), ["Opening", "Abstract", "Specification", "Security"]);
+  assert.ok(sections[0].text.includes("# Title"));
+  assert.ok(sections[2].text.includes("# not a heading") && sections[2].text.includes("### Detail"));
+  assert.equal(sections[3].bytes, byteLength("## Security\nCare."));
+  assert.deepEqual(splitSections("No headings at all."), []);
+  assert.deepEqual(splitSections("# Only one\ntext"), []);
+});
+
+test("htmlToText keeps headings so a page can be split", () => {
+  const text = htmlToText("<main><h1>EIP</h1><h2 id=a>\n  <a href=#a>Abstract</a>\n</h2><p>A.</p><h2>Motivation</h2><p>B.</p></main>");
+  assert.deepEqual(splitSections(text).map((s) => s.title), ["Opening", "Abstract", "Motivation"]);
+});
+
+test("htmlToText fences code so its comments are not headings", () => {
+  const text = htmlToText("<main><h2>A</h2><pre><code># comment\n  x = 1 &lt; 2</code></pre><h2>B</h2><p>b</p></main>");
+  assert.ok(text.includes("```\n# comment\n  x = 1 < 2\n```"));
+  assert.deepEqual(splitSections(text).map((s) => s.title), ["A", "B"]);
 });

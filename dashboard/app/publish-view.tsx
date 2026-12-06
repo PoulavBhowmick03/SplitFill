@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { ImportDocument } from "./import-document";
-import { trimToBytes } from "./import-text";
+import { byteLength, splitSections, trimToBytes } from "./import-text";
 import { concat, keccak256, stringToBytes, toHex, type Hex } from "viem";
 import { FOUNDER_ANSWER } from "./read-purchase";
 import { useToast } from "./toast";
@@ -165,6 +165,8 @@ export function PublishView() {
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
   const [text, setText] = useState("");
+  // The whole document when it was too large, so a reader can pick one section and switch later.
+  const [full, setFull] = useState("");
   const [source, setSource] = useState("");
   const [question, setQuestion] = useState("What is this document about?");
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
@@ -217,6 +219,7 @@ export function PublishView() {
     [document],
   );
   const tooLarge = bytes > MAX_BYTES;
+  const sections = useMemo(() => splitSections(full), [full]);
   const busy = stage.kind === "checking" || stage.kind === "signing" || stage.kind === "pending";
   const body = () =>
     JSON.stringify({ document, model, ...(source.trim() ? { source: source.trim() } : {}) });
@@ -568,6 +571,7 @@ export function PublishView() {
           onLoad={(loaded) =>
             edit(() => {
               setText(loaded.text);
+              setFull(byteLength(loaded.text) > MAX_BYTES ? loaded.text : "");
               setSource(loaded.source.slice(0, 200));
             })
           }
@@ -581,12 +585,55 @@ export function PublishView() {
           aria-invalid={tooLarge}
           aria-describedby="publish-size"
           placeholder="Public text only. Never private, paywalled or personal content."
-          onChange={(event) => edit(() => setText(event.target.value))}
+          onChange={(event) => {
+            const value = event.target.value;
+            edit(() => {
+              setText(value);
+              if (byteLength(value) > MAX_BYTES) setFull(value);
+              else if (!value.trim()) setFull("");
+            });
+          }}
         />
         <p id="publish-size" className="claim-status" data-tone={tooLarge ? "bad" : ""} aria-live="polite">
           {bytes.toLocaleString()} of {MAX_BYTES.toLocaleString()} bytes
           {tooLarge ? ". Too large: shorten the text." : ""}
         </p>
+        {sections.length > 1 && (
+          <div className="section-picker">
+            <p className="field-hint">
+              The whole text is {byteLength(full).toLocaleString()} bytes. Publish one section
+              instead. Each section becomes its own pool. A section over the limit keeps its first{" "}
+              {MAX_BYTES.toLocaleString()} bytes.
+            </p>
+            <div className="section-chips" role="group" aria-label="Publish one section">
+              {sections.map((section, index) => {
+                const chosen = text === section.text || text === trimToBytes(section.text, MAX_BYTES);
+                const fits = section.bytes <= MAX_BYTES;
+                return (
+                  <button
+                    key={`${index}-${section.title}`}
+                    type="button"
+                    className={`import-tab${chosen ? " active" : ""}`}
+                    aria-pressed={chosen}
+                    disabled={busy}
+                    title={fits ? undefined : "Over the limit: keeps the first part"}
+                    onClick={() => edit(() => setText(trimToBytes(section.text, MAX_BYTES)))}
+                  >
+                    {section.title.length > 40 ? `${section.title.slice(0, 39)}…` : section.title}{" "}
+                    <span className="section-size" data-over={fits ? undefined : ""}>
+                      {(section.bytes / 1024).toFixed(1)} KB
+                    </span>
+                  </button>
+                );
+              })}
+              {text !== full && (
+                <button type="button" className="import-tab" disabled={busy} onClick={() => edit(() => setText(full))}>
+                  Whole text
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {tooLarge && (
           <button
             type="button"
