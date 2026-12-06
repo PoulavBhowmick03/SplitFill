@@ -41,7 +41,7 @@ Vault inflow is 0.108334. Total claimable is 0.108333 before any claims. The 0.0
 
 Each pool holds a rent balance. It drains at a base rate set by an EIP-1559 style rule on KV cache utilization (`vllm:kv_cache_usage_perc`) with a target utilization and a bounded per-step change. A pool whose balance reaches zero is evicted and its epoch ends. MVP runs the rent engine in the gateway with periodic onchain checkpoints.
 
-## Target architecture
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -59,21 +59,24 @@ flowchart LR
   E[ENS names on Sepolia] -.gateway and agent identity.- G
 ```
 
-## Planned repo layout
+## Repo layout
 
 ```
 splitfill/
-  README.md  AGENTS.md  CLAUDE.md  PLAN.md  justfile
-  gateway/     Rust: axum proxy, x402, pricing, rent, residency, metrics
+  README.md  AGENTS.md  CLAUDE.md  PLAN.md  AI_USAGE.md  justfile
+  gateway/     Rust: axum proxy, x402, pricing, rent, residency, publishing
   contracts/   Solidity + Foundry: PoolRegistry, RebateVault
-  sdk/python/  canonicalize, poolId, x402 client, discovery, claims
-  agents/      LangGraph demo population
+  sdk/python/  canonicalize, poolId, x402 client, ENS resolver, publish helpers
+  agents/      autonomous reader, MCP server, buyer script, 30-reader demo
+  ens/         TypeScript: consent verifier, claim registrar, provisioning tools
   auditor/     TTFT hit/miss verification
-  bench/       cost and latency benchmarks
-  dashboard/   Next.js live view
-  serving/     vLLM configs, GPU scripts, mock-vllm
-  fixtures/    shared pricing vectors (JSON) for Rust and Solidity
-  docs/        mechanism.md, threat-model.md, demo-script.md
+  bench/       demos, benchmarks, hosted probe, preflight
+  dashboard/   Next.js static site: market, agents, claim, publish, pool, docs
+  serving/     vLLM configs, Modal app, settlement bridge, simulator
+  deploy/fly/  the Fly.io image, Caddy routes and manifest
+  fixtures/    shared pricing vectors (JSON) for Rust and Solidity, sample documents
+  assets/      logo and brand SVGs
+  docs/        runbooks: deploy, ENS, MCP, publishing, Base Sepolia evidence, demo script
   .github/workflows/ci.yml
 ```
 
@@ -191,16 +194,11 @@ Run `just market-local` for an interactive dashboard, buyer API, and funded Anvi
 
 See the [market pilot runbook](docs/market-pilot.md) for the gateway, buyer, and HTTPS proxy. Run `just market-smoke` for the complete local scenario.
 
-## Planned walkthrough demo
+## Demo
 
-1. Show 30 agents asking different questions about one long filing, with per-agent salts (today's isolation). Every agent pays full prefill.
-2. Switch to pooled salts. The founder's receipt shows its net cost falling from `C` toward `C/N` as agents join.
-3. Show the TTFT chart: cold vs warm.
-4. Show the rent base-fee chart rising under load and a cold pool being evicted.
-5. Resolve `<pool>.splitfill.eth` and show its text records.
-6. Claim a rebate onchain on Base Sepolia.
+`docs/demo-script.md` has the screen-by-screen script, including a 90 second live version. Run `just preflight` first.
 
-## Remaining benchmarks
+## Not yet measured
 
 - Repeat the latency and throughput benchmark on CUDA.
 - Prefix hit rate from `vllm:prefix_cache_hits_total / vllm:prefix_cache_queries_total`.
@@ -243,7 +241,7 @@ Run `just preflight` before a demo. It checks the gateway, the facilitator's gas
 - **Hedera:** not built. It would be a second x402 `exact` route on `hedera:testnet`.
 - **ERC-8004:** the gateway is registered as agent #11688 on Sepolia, and `splitfill.eth` links to it with ENSIP-25.
 
-## Security and trust model for the target architecture
+## Security and trust model
 
 - The gateway, not the client, sets `cache_salt`. Clients cannot pick a pool's salt.
 - The gateway strips client-supplied `kv_transfer_params`, `cache_salt` and `priority` before forwarding. vLLM issue #58728 shows `cached_tokens` can be forged through `kv_transfer_params`.
