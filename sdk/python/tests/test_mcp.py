@@ -194,6 +194,26 @@ def test_buy_is_listed_when_configured_and_pays(tmp_path) -> None:
     assert any("PAYMENT-SIGNATURE" in r.headers for r in seen)
 
 
+def test_buy_can_ask_for_quoted_lines(tmp_path) -> None:
+    instance, seen = server(tmp_path, buy=True)
+    args = {
+        "gateway": NAME,
+        "pool_id": POOL,
+        "model": "mock",
+        "question": "What changed?",
+        "max_amount": 25_000,
+    }
+    assert not tool(instance, "buy", {**args, "cite": True})["isError"]
+    assert not tool(instance, "buy", args)["isError"]
+    bodies = [
+        json.loads(r.content)
+        for r in seen
+        if r.url.path == "/v1/chat/completions" and "PAYMENT-SIGNATURE" in r.headers
+    ]
+    assert [body.get("splitfill", {}).get("cite") for body in bodies] == [True, None]
+    assert [body["max_tokens"] for body in bodies] == [256, 16]
+
+
 def test_buy_refuses_a_different_payto_and_spends_nothing(tmp_path) -> None:
     instance, seen = server(tmp_path, quote_pay_to="0x" + "99" * 20, buy=True)
     args = {

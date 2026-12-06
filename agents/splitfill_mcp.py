@@ -204,6 +204,10 @@ class Server:
                                 "type": "string",
                                 "description": "Optional ENS subname this buyer claims.",
                             },
+                            "cite": {
+                                "type": "boolean",
+                                "description": "Ask the model to quote the lines it relied on. The gateway checks each quote against the document.",
+                            },
                         },
                         "required": [
                             "gateway",
@@ -464,7 +468,9 @@ class Server:
             pool_id=_text(args, "pool_id"),
             model=_text(args, "model"),
             question=_text(args, "question"),
-            max_tokens=16,
+            # Quoted lines need room. The gateway reserves 384 tokens for an answer.
+            max_tokens=256 if args.get("cite") is True else 16,
+            cite=args.get("cite") is True,
         )
         key = self._key()
         self.check_host(record.endpoint)
