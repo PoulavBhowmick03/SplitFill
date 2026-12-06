@@ -137,15 +137,36 @@ class Server:
             },
             {
                 "name": "find_pool",
-                "description": "Check whether a gateway already has a pool for this public text. Hashes the text locally and looks it up. Nothing is signed or paid.",
+                "description": "Find the pool for a public document. Either give the text (hashed locally and looked up), or an EIP or ERC number with a section such as 'specification' or 'security'. Nothing is signed or paid.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "gateway": gateway,
                         "document": {"type": "string"},
+                        "eip": {
+                            "type": "integer",
+                            "description": "EIP or ERC number, such as 7702 or 20.",
+                        },
+                        "section": {
+                            "type": "string",
+                            "description": "Section name or slug. Leave out to list them.",
+                        },
                         "model": {"type": "string"},
                     },
-                    "required": ["gateway", "document"],
+                    "required": ["gateway"],
+                },
+            },
+            {
+                "name": "list_sections",
+                "description": "List the section pools a gateway has for one EIP or ERC, in reading order, with each pool ID. Nothing is signed or paid.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "gateway": gateway,
+                        "eip": {"type": "integer"},
+                        "model": {"type": "string"},
+                    },
+                    "required": ["gateway", "eip"],
                 },
             },
             {
@@ -234,6 +255,7 @@ class Server:
             "find_gateway": self._find_gateway,
             "list_pools": self._list_pools,
             "find_pool": self._find_pool,
+            "list_sections": self._list_sections,
             "quote": self._quote,
             "buy": self._buy,
             "read_or_create": self._read_or_create,
@@ -260,7 +282,18 @@ class Server:
             pools = client.pools(model=args.get("model"))
         return {"pools": [pool.model_dump() for pool in pools]}
 
+    def _list_sections(self, args: dict) -> dict:
+        eip = _number(args, "eip")
+        model = args.get("model") if isinstance(args.get("model"), str) else None
+        with self._client_factory(self.gateway_url(_text(args, "gateway"))) as client:
+            pools = client.sections(eip, model=model)
+        return {"eip": eip, "sections": [_section(pool) for pool in pools]}
+
     def _find_pool(self, args: dict) -> dict:
+        if args.get("eip") is not None:
+            if args.get("document") is not None:
+                raise ToolError("give either document or eip, not both")
+            return self._find_section(args)
         document = _text(args, "document")
         model = args.get("model") if isinstance(args.get("model"), str) else None
         with self._client_factory(self.gateway_url(_text(args, "gateway"))) as client:
@@ -271,6 +304,33 @@ class Server:
             "next": "Buy a read of this pool."
             if pool
             else "No pool yet. Publishing it costs a fee, then you read first at the full price.",
+        }
+
+    def _find_section(self, args: dict) -> dict:
+        eip = _number(args, "eip")
+        model = args.get("model") if isinstance(args.get("model"), str) else None
+        section = args.get("section")
+        with self._client_factory(self.gateway_url(_text(args, "gateway"))) as client:
+            pools = client.sections(eip, model=model)
+            matches = (
+                client.find_section(eip, section, model=model)
+                if isinstance(section, str) and section.strip()
+                else []
+            )
+        if not pools:
+            return {
+                "eip": eip,
+                "matches": [],
+                "next": "This gateway has no library pools for that number. Publish the "
+                "text yourself with read_or_create, or try another gateway.",
+            }
+        return {
+            "eip": eip,
+            "matches": [_section(pool) for pool in matches],
+            "sections": [] if matches else [_section(pool) for pool in pools],
+            "next": "Quote or buy a read of the matching pool."
+            if matches
+            else "No section matched. Pick one from sections.",
         }
 
     def _quote(self, args: dict) -> dict:
@@ -491,6 +551,30 @@ class Server:
 def _safe(error: Exception) -> str:
     text = str(error) or type(error).__name__
     return text[:400]
+
+
+def _number(args: dict, key: str) -> int:
+    value = args.get(key)
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ToolError(f"{key} must be a positive number")
+    return value
+
+
+def _section(pool: Any) -> dict:
+    library = pool.library
+    return {
+        "id": library.id,
+        "title": library.title,
+        "section": library.section,
+        "slug": library.slug,
+        "pool_id": pool.pool_id,
+        "model": pool.model,
+        "status": library.status,
+        "source": library.source,
+        "readers_bucket": pool.readers_bucket,
+    }
 
 
 def _text(args: dict, key: str) -> str:

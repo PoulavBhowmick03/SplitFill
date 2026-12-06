@@ -251,6 +251,7 @@ def entries(spec: Spec, model: str, budget: int = DEFAULT_BUDGET) -> list[Entry]
                 "section": section,
                 "slug": slug[:200],
                 "source": source,
+                "position": len(out),
             }
             if spec.status:
                 library["status"] = spec.status[:40]

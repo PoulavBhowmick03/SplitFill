@@ -9,6 +9,8 @@
 | `find_gateway(name)` | no | Reads `agent-endpoint`, the address record, `payment-preference` and `agent-context` from the name. |
 | `list_pools(gateway, model?)` | no | Lists pools. Reader counts are bucketed. |
 | `find_pool(gateway, document, model?)` | no | Hashes the text locally and returns its pool, or null. Nothing is signed. |
+| `find_pool(gateway, eip, section?, model?)` | no | Finds library pools of an EIP or ERC by number. A section matches an exact slug first, else any section whose name or slug contains it. With no match it returns every section to pick from. |
+| `list_sections(gateway, eip, model?)` | no | Lists the library pools of one EIP or ERC in reading order, with pool IDs, status and source. See [eip-library.md](eip-library.md). |
 | `quote(gateway, pool_id, model, question)` | no | Returns the n-th reader price. Nothing is signed. |
 | `buy(gateway, pool_id, model, question, max_amount, agent_name?)` | yes | Pays one read. Absent unless buying is configured. |
 | `read_or_create(gateway, document, model, question, max_amount, source?)` | yes | Looks the text up. If it has no pool, signs that the text is public and reads first at the full price C. When the gateway offers it, the fee and the read are one payment of C + fee, otherwise two. The fee is at most 10000 base units. Absent unless buying is configured. |

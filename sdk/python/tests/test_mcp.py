@@ -135,7 +135,13 @@ def test_initialize_and_notification(tmp_path) -> None:
 def test_read_only_server_has_no_buy_tool(tmp_path) -> None:
     instance, _ = server(tmp_path)
     names = [item["name"] for item in rpc(instance, "tools/list")["result"]["tools"]]
-    assert names == ["find_gateway", "list_pools", "find_pool", "quote"]
+    assert names == [
+        "find_gateway",
+        "list_pools",
+        "find_pool",
+        "list_sections",
+        "quote",
+    ]
     for spending in ("buy", "read_or_create"):
         result = tool(instance, spending, {})
         assert result["isError"] and "unknown tool" in result["content"][0]["text"]
@@ -257,3 +263,88 @@ def test_allowlist_blocks_other_hosts(tmp_path) -> None:
     named = tool(instance, "list_pools", {"gateway": NAME})  # resolves to BASE
     assert named["isError"]
     assert seen == []  # nothing left the process
+
+
+def library_pool(number: int, section: str, slug: str, position: int, fill: str):
+    return {
+        "pool_id": "0x" + fill * 64,
+        "model": "mock",
+        "template_version": "splitfill-text-v1",
+        "epoch": 1,
+        "readers_bucket": "1",
+        "library": {
+            "collection": "EIP",
+            "number": number,
+            "id": f"EIP-{number}",
+            "title": "Set Code for EOAs",
+            "section": section,
+            "slug": slug,
+            "source": f"https://eips.ethereum.org/EIPS/eip-{number}",
+            "status": "Final",
+            "position": position,
+            "reviewed": True,
+            "label": "ignored by the client",
+        },
+    }
+
+
+def test_find_pool_and_list_sections_by_eip_number(tmp_path) -> None:
+    seen: list[httpx.Request] = []
+    pools = [
+        library_pool(
+            7702, "Security Considerations", "security-considerations", 2, "c"
+        ),
+        library_pool(7702, "Abstract", "abstract", 0, "a"),
+        library_pool(7702, "Specification", "specification", 1, "b"),
+        library_pool(20, "Abstract", "abstract", 0, "d"),
+    ]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        number = request.url.params.get("eip")
+        listed = [
+            pool
+            for pool in pools
+            if number is None or pool["library"]["number"] == int(number)
+        ]
+        return httpx.Response(200, json={"pools": listed})
+
+    transport = httpx.MockTransport(handle)
+    instance = mcp.Server(
+        env={"SPLITFILL_CHAIN_ID": "31337", "SPLITFILL_USDC": ASSET},
+        resolver=resolver,
+        client_factory=lambda url: Client(url, transport=transport),
+    )
+    listed = payload(tool(instance, "list_sections", {"gateway": NAME, "eip": 7702}))
+    assert [item["slug"] for item in listed["sections"]] == [
+        "abstract",
+        "specification",
+        "security-considerations",
+    ]
+    assert seen[-1].url.params["eip"] == "7702"
+
+    exact = payload(
+        tool(
+            instance,
+            "find_pool",
+            {"gateway": NAME, "eip": "7702", "section": "Specification"},
+        )
+    )
+    assert [item["pool_id"] for item in exact["matches"]] == ["0x" + "b" * 64]
+    assert exact["sections"] == []
+    partial = payload(
+        tool(
+            instance, "find_pool", {"gateway": NAME, "eip": 7702, "section": "security"}
+        )
+    )
+    assert [item["slug"] for item in partial["matches"]] == ["security-considerations"]
+    missed = payload(
+        tool(instance, "find_pool", {"gateway": NAME, "eip": 7702, "section": "gas"})
+    )
+    assert missed["matches"] == [] and len(missed["sections"]) == 3
+    absent = payload(tool(instance, "find_pool", {"gateway": NAME, "eip": 1}))
+    assert absent["matches"] == [] and "no library pools" in absent["next"]
+    both = tool(instance, "find_pool", {"gateway": NAME, "eip": 7702, "document": "x"})
+    assert both["isError"]
+    bad = tool(instance, "list_sections", {"gateway": NAME, "eip": -3})
+    assert bad["isError"] and "positive" in bad["content"][0]["text"]

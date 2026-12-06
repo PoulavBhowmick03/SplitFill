@@ -57,6 +57,22 @@ class _NoSinglePayment(Exception):
     """The gateway does not offer one payment for publish and read. Nothing was signed."""
 
 
+class Library(BaseModel):
+    """A section of a public spec the operator published itself (reviewed)."""
+
+    collection: str
+    number: int
+    id: str
+    title: str
+    section: str
+    slug: str
+    source: str
+    status: str | None = None
+    version: str | None = None
+    position: int = 0
+    reviewed: bool = True
+
+
 class Pool(BaseModel):
     pool_id: Hash
     model: str
@@ -64,6 +80,11 @@ class Pool(BaseModel):
     epoch: int
     readers_bucket: str
     content_hash: Hash | None = None
+    library: Library | None = None
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
 class ReadRequest(BaseModel):
@@ -221,11 +242,19 @@ class Client:
         self._http.close()
 
     def pools(
-        self, *, model: str | None = None, content_hash: str | None = None
+        self,
+        *,
+        model: str | None = None,
+        content_hash: str | None = None,
+        eip: int | None = None,
     ) -> list[Pool]:
         params = {
             name: value
-            for name, value in {"model": model, "content_hash": content_hash}.items()
+            for name, value in {
+                "model": model,
+                "content_hash": content_hash,
+                "eip": eip,
+            }.items()
             if value is not None
         }
         response = self._http.get(self._root + "/v1/pools", params=params)
@@ -238,6 +267,9 @@ class Client:
             and (
                 content_hash is None
                 or (pool.content_hash or "").lower() == content_hash.lower()
+            )
+            and (
+                eip is None or (pool.library is not None and pool.library.number == eip)
             )
         ]
 
@@ -373,6 +405,30 @@ class Client:
         return base64.b64encode(json.dumps(payload).encode()).decode(), payer, terms
 
     # ----- publishing ----------------------------------------------------
+
+    def sections(self, eip: int, *, model: str | None = None) -> list[Pool]:
+        """The library pools of one EIP or ERC, in reading order. Spends nothing."""
+        pools = self.pools(model=model, eip=eip)
+        return sorted(pools, key=lambda pool: (pool.model, pool.library.position))
+
+    def find_section(
+        self, eip: int, section: str, *, model: str | None = None
+    ) -> list[Pool]:
+        """Library pools of one spec whose section matches `section`: an exact slug
+        first, else every section whose name or slug contains it. Spends nothing."""
+        pools = self.sections(eip, model=model)
+        wanted = _slug(section)
+        if not wanted:
+            return []
+        exact = [pool for pool in pools if pool.library.slug == wanted]
+        if exact:
+            return exact
+        return [
+            pool
+            for pool in pools
+            if wanted in pool.library.slug
+            or section.strip().lower() in pool.library.section.lower()
+        ]
 
     def find_pool(self, document: str, *, model: str | None = None) -> Pool | None:
         """The pool for this public text, if the gateway has one. Spends nothing."""

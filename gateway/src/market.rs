@@ -60,6 +60,9 @@ struct LibraryEntry {
     /// The commit of the spec repository the text came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// Where the section sits in the spec, from 0, so sections list in reading order.
+    #[serde(default)]
+    position: u32,
 }
 
 impl LibraryEntry {
@@ -97,6 +100,7 @@ impl LibraryEntry {
             "source": self.source,
             "status": self.status,
             "version": self.version,
+            "position": self.position,
             "reviewed": true,
             "label": format!(
                 "{}-{} {}, {}, published by the operator",
@@ -157,6 +161,8 @@ struct Market {
 struct Filter {
     model: Option<String>,
     content_hash: Option<String>,
+    /// A library spec number. EIPs and ERCs share one number space.
+    eip: Option<u32>,
 }
 
 impl Listing {
@@ -586,6 +592,14 @@ async fn pools(
                 .as_ref()
                 .is_none_or(|hash| hash.eq_ignore_ascii_case(&app.config.pool.content_hash))
         })
+        .filter(|app| {
+            filter.eip.is_none_or(|number| {
+                catalog
+                    .library
+                    .get(&app.config.pool.id)
+                    .is_some_and(|entry| entry.number == number)
+            })
+        })
         .cloned()
         .collect();
     let mut pools = Vec::with_capacity(apps.len());
@@ -705,6 +719,7 @@ mod tests {
             source: "https://eips.ethereum.org/EIPS/eip-7702".into(),
             status: Some("Final".into()),
             version: Some("0123abcd".into()),
+            position: 2,
         }
     }
 

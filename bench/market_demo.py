@@ -389,6 +389,19 @@ def main() -> None:
         served = wire.get(f"/v1/pools/{shelf[1]['pool_id']}/document").json()
         assert served["library"]["slug"] == "specification"
         assert served["document"].startswith("EIP-9999: Example Upgrade\n")
+        # Lookup by spec number and section, filtered by the gateway.
+        listed = wire.get("/v1/pools", params={"eip": 9999}).json()["pools"]
+        assert sorted(pool["pool_id"] for pool in listed) == sorted(
+            item["pool_id"] for item in shelf
+        )
+        assert wire.get("/v1/pools", params={"eip": 1}).json()["pools"] == []
+        assert [pool.library.slug for pool in sdk.sections(9999)] == [
+            "abstract",
+            "specification",
+        ]
+        assert [pool.pool_id for pool in sdk.find_section(9999, "spec")] == [
+            shelf[1]["pool_id"]
+        ]
         stop(process)
         process = gateway()
         assert library_views() == views

@@ -68,6 +68,7 @@ def test_front_matter_and_moved_stubs():
 def test_sections_are_canonical_pools_with_their_metadata():
     entries = library.entries(spec(version="abc123"), "splitfill-a")
     sections = [entry.library["section"] for entry in entries]
+    assert [entry.library["position"] for entry in entries] == [0, 1, 2]
     assert sections == ["Abstract", "Specification", "Security Considerations"]
     first = entries[0]
     assert first.document.startswith(
@@ -82,6 +83,7 @@ def test_sections_are_canonical_pools_with_their_metadata():
         "section": "Abstract",
         "slug": "abstract",
         "source": "https://eips.ethereum.org/EIPS/eip-9999",
+        "position": 0,
         "status": "Review",
         "version": "abc123",
     }
