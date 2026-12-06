@@ -40,13 +40,16 @@ use tokio::sync::Mutex;
 use super::{Listing, Market, Publisher, add_listing, catalog_error};
 use crate::{
     ApiError, App, Authorization, BoxError, Config, Hmac, QUOTE_TIMEOUT_SECONDS, Sha256,
-    bad_request, confirmed_record, digest, encode, founder_answer, hash_pool_id, http_client,
-    identity, parse_url, pending, pricing, read_question, unix_time, valid_hex,
+    bad_request, confirmed_record, digest, document_with_reference, encode, founder_answer,
+    hash_pool_id, http_client, identity, parse_url, pending, pricing, read_question, unix_time,
+    valid_hex,
 };
 
 /// Pasted text only. The gateway never fetches a URL for a publisher.
 pub(super) const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_SOURCE_BYTES: usize = 200;
+/// Room for the founder's question and answer when `POST /v1/pools` does not know them yet.
+const READ_RESERVE_TOKENS: u64 = 384;
 const MAX_ATTESTATION_SECONDS: u64 = 366 * 24 * 3600;
 const RESUME_INTERVAL: Duration = Duration::from_secs(3);
 /// About ten minutes. After that the publish waits for a retry or a restart.
@@ -66,6 +69,11 @@ pub(super) struct Publishing {
     blocklist: Option<PathBuf>,
     public: Url,
     client: Client,
+    /// The inference host, with its API key, for `/tokenize`.
+    upstream: Client,
+    upstream_url: Url,
+    /// `SPLITFILL_MAX_MODEL_LEN`, for a host that does not report its own context length.
+    max_model_len: Option<u64>,
     identity: Arc<dyn identity::AgentIdentity>,
     /// One publish at a time, so the pool cap and the wallet limit hold.
     store: Mutex<Connection>,
@@ -117,6 +125,13 @@ impl Publishing {
             blocklist,
             public: parse_url("SPLITFILL_PUBLIC_URL")?,
             client: http_client(None)?,
+            upstream: http_client(template.upstream_key.as_deref())?,
+            upstream_url: template.upstream.clone(),
+            max_model_len: std::env::var("SPLITFILL_MAX_MODEL_LEN")
+                .ok()
+                .map(|value| value.parse::<u64>())
+                .transpose()?
+                .filter(|&tokens| tokens > 0),
             identity,
             store: Mutex::new(store),
             resuming: StdMutex::new(HashSet::new()),
@@ -462,6 +477,89 @@ fn publish_terms(
     Ok(terms)
 }
 
+#[derive(Deserialize)]
+struct Tokenized {
+    #[serde(default)]
+    tokens: Vec<u32>,
+    count: Option<u64>,
+    max_model_len: Option<u64>,
+}
+
+/// The prompt length the inference host counts for this document and question: the same
+/// messages a read sends, with a placeholder request reference.
+async fn prompt_tokens(
+    publishing: &Publishing,
+    document: &Document,
+    question: &str,
+) -> Result<(u64, Option<u64>), BoxError> {
+    let response: Tokenized = publishing
+        .upstream
+        .post(publishing.upstream_url.join("tokenize")?)
+        .timeout(Duration::from_secs(10))
+        .json(&json!({
+            "model": document.model,
+            "messages": [
+                {"role": "system", "content": document_with_reference(&document.text, &"0".repeat(64))},
+                {"role": "user", "content": question},
+            ],
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let count = response.count.unwrap_or(response.tokens.len() as u64);
+    Ok((count, response.max_model_len))
+}
+
+/// The answer when a document, a question and the answer do not fit the model's context.
+fn check_fit(tokens: u64, reserve: u64, max_model_len: Option<u64>) -> Option<Response> {
+    let limit = max_model_len?;
+    if tokens.saturating_add(reserve) <= limit {
+        return None;
+    }
+    Some(reply(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        json!({
+            "error": "this document is too long for the model: publish one section of it",
+            "prompt_tokens": tokens,
+            "reserved_tokens": reserve,
+            "max_model_len": limit,
+            "charged": false,
+        }),
+    ))
+}
+
+/// Ask the inference host whether the document fits before any fee is quoted or settled.
+/// A document the model cannot read must never become a paid pool, so this fails closed.
+/// With `question` unknown (`POST /v1/pools`) it reserves room for one.
+async fn fits(
+    publishing: &Publishing,
+    document: &Document,
+    question: Option<&str>,
+    max_tokens: u64,
+) -> Result<Option<Response>, ApiError> {
+    let (tokens, reported) = prompt_tokens(publishing, document, question.unwrap_or(""))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "tokenize failed");
+            ApiError(
+                StatusCode::BAD_GATEWAY,
+                "could not check the document length with the inference host; nothing was charged",
+            )
+        })?;
+    let reserve = if question.is_some() {
+        max_tokens
+    } else {
+        READ_RESERVE_TOKENS
+    };
+    Ok(check_fit(
+        tokens,
+        reserve,
+        publishing.max_model_len.or(reported),
+    ))
+}
+
 fn limits(publishing: &Publishing, published: usize) -> Value {
     json!({
         "published_pools": published,
@@ -569,6 +667,9 @@ pub(super) async fn create(
 
     if !headers.contains_key("payment-signature") {
         check_capacity(published, in_flight, publishing.max)?;
+        if let Some(response) = fits(publishing, &document, None, 0).await? {
+            return Ok(response);
+        }
         let deadline = now.saturating_add(QUOTE_TIMEOUT_SECONDS);
         let terms = fee_terms(config, publishing, &document, deadline)?;
         let payment = json!({
@@ -649,6 +750,9 @@ pub(super) async fn create(
             check_fee(&payment, &terms, publishing.fee, &config.pay_to)?;
             check_rate(&store, &payment.payer, now, publishing.interval)?;
             check_capacity(published, in_flight, publishing.max)?;
+            if let Some(response) = fits(publishing, &document, None, 0).await? {
+                return Ok(response);
+            }
             let job = Job {
                 key: payment.key.clone(),
                 payer: payment.payer.clone(),
@@ -1177,6 +1281,9 @@ pub(super) async fn publish_read(
         let published = market.catalog.read().await.publishers.len();
         let in_flight = in_flight(&store)?;
         check_capacity(published, in_flight, publishing.max)?;
+        if let Some(response) = fits(publishing, &document, Some(question), max_tokens).await? {
+            return Ok(response);
+        }
         return read_quote(config, publishing, &document, published);
     };
 
@@ -1250,6 +1357,9 @@ pub(super) async fn publish_read(
             check_rate(&store, &payment.payer, now, publishing.interval)?;
             let published = market.catalog.read().await.publishers.len();
             check_capacity(published, in_flight(&store)?, publishing.max)?;
+            if let Some(response) = fits(publishing, &document, Some(question), max_tokens).await? {
+                return Ok(response);
+            }
             let job = Job {
                 key: payment.key.clone(),
                 payer: payment.payer.clone(),
@@ -1487,6 +1597,80 @@ mod tests {
     }
 
     #[test]
+    fn a_document_that_leaves_no_room_for_the_read_is_refused() {
+        assert!(check_fit(12_000, 128, Some(12_288)).is_none());
+        assert!(check_fit(12_160, 128, Some(12_288)).is_none());
+        let refused = check_fit(12_161, 128, Some(12_288)).expect("over the limit");
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        // Without a reported or configured context length there is nothing to check.
+        assert!(check_fit(u64::MAX, 128, None).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_tokenizer_refuses_before_any_quote() {
+        let error = fits(&publishing(), &doc("hello"), None, 0)
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn the_tokenizer_count_and_context_length_decide_the_fit() {
+        use axum::{Router, routing::post};
+        use tokio::net::TcpListener;
+
+        // Like vLLM: one token per word of every message, and its own context length.
+        let app = Router::new().route(
+            "/tokenize",
+            post(|Json(body): Json<Value>| async move {
+                let words: usize = body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|message| {
+                        message["content"]
+                            .as_str()
+                            .unwrap()
+                            .split_whitespace()
+                            .count()
+                    })
+                    .sum();
+                Json(json!({"count": words, "max_model_len": 1000, "tokens": []}))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut publishing = publishing();
+        publishing.upstream_url = Url::parse(&format!("http://{addr}/")).unwrap();
+
+        // 500 words + "Request reference: <hash>" + a 2-word question + 128 answer tokens fit.
+        let short = doc(&"word ".repeat(500));
+        assert!(
+            fits(&publishing, &short, Some("Why now?"), 128)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // POST /v1/pools reserves room for a question it has not seen.
+        let long = doc(&"word ".repeat(700));
+        assert!(
+            fits(&publishing, &long, Some("Why now?"), 128)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let refused = fits(&publishing, &long, None, 0)
+            .await
+            .unwrap()
+            .expect("no room");
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        // A configured length wins over the one the host reports.
+        publishing.max_model_len = Some(2000);
+        assert!(fits(&publishing, &long, None, 0).await.unwrap().is_none());
+    }
+
+    #[test]
     fn too_large_and_wrong_model_are_refused() {
         let models = vec!["splitfill-a".to_owned()];
         let at_limit = "x".repeat(MAX_DOCUMENT_BYTES);
@@ -1682,6 +1866,9 @@ mod tests {
             blocklist: None,
             public: Url::parse("https://example.org/").unwrap(),
             client: http_client(None).unwrap(),
+            upstream: http_client(None).unwrap(),
+            upstream_url: Url::parse("http://127.0.0.1:9/").unwrap(),
+            max_model_len: None,
             identity: Arc::new(identity::NoIdentity),
             store: Mutex::new(store),
             resuming: StdMutex::new(HashSet::new()),

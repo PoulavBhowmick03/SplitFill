@@ -62,7 +62,7 @@ Stage 2. A founder publishes and reads in one signed x402 authorization of C + f
 | Someone published the text after the quote | The normal 402 quote for the existing pool. The gateway checks this before it calls the bridge, so nothing was charged. |
 | The answer failed after payment | 502. The read is paid and recorded as reader 1. Send the same signed request again for the answer. It is not charged again. |
 
-Every stage 1 guard applies: the attestation is checked before any gas, 16 KB, model allowlist, blocklist, one publish per wallet per interval, the pool cap, and the unreviewed label. Both kinds count against the same cap and wallet limit.
+Every stage 1 guard applies: the attestation is checked before any gas, 16 KB, the context-length check, model allowlist, blocklist, one publish per wallet per interval, the pool cap, and the unreviewed label. Both kinds count against the same cap and wallet limit.
 
 ### Order of operations
 
@@ -190,5 +190,9 @@ Earlier design options (operator-reviewed requests, open on-chain registration) 
 
 ## Upload and link import on /publish
 
-The page can fill the text from an uploaded file or from a link, as well as from paste. Both run in the visitor's browser (`dashboard/app/import-text.ts`). The gateway still never fetches a URL, so a link cannot make it reach anywhere. A file is read as text up to 1 MB, and a binary file such as a PDF is refused. A link must be https (plain http only for localhost), and it works only if the site allows browsers to read it. A web page is reduced to its readable text. If the text is over 16 KB the page offers to keep the first 16 KB, and it says so, so nothing is cut silently. The link or file name goes into the source field, and it is still unchecked.
+The page can fill the text from an uploaded file or from a link, as well as from paste. Both run in the visitor's browser (`dashboard/app/import-text.ts`). The gateway still never fetches a URL, so a link cannot make it reach anywhere. A file is read as text up to 1 MB, and a binary file such as a PDF is refused. A link must be https (plain http only for localhost), and it works only if the site allows browsers to read it. A web page is reduced to its readable text. If the text is over 16 KB the page offers to keep the first 16 KB, and it says so, so nothing is cut silently. If the text has Markdown headings (a web page keeps its headings and fences its code), the page also offers one chip per main section, so a long EIP can be published one section at a time. The link or file name goes into the source field, and it is still unchecked.
+
+## Context length
+
+A 16 KB limit in bytes does not guarantee the model can read the text: code and symbols take more tokens per byte. So before it quotes or settles anything, the gateway sends the same messages a read would send to the inference host's `/tokenize`. It uses the host's `count` and `max_model_len`, or `SPLITFILL_MAX_MODEL_LEN` when set. The document must leave room for the question and the answer: the exact question and `max_tokens` for one payment, or 384 tokens for `POST /v1/pools`, where the question is not known yet. A document that does not fit gets HTTP 413 with `prompt_tokens`, `reserved_tokens`, `max_model_len` and `charged: false`. If `/tokenize` cannot be reached, the gateway answers 502 and charges nothing. Without this check, a document over the context could become a paid pool that never answers.
 

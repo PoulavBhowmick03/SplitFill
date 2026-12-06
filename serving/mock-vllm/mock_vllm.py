@@ -168,7 +168,7 @@ class Engine:
         )
 
 
-def build_app(engine: Engine) -> FastAPI:
+def build_app(engine: Engine, max_model_len: int = 12288) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
@@ -200,11 +200,9 @@ def build_app(engine: Engine) -> FastAPI:
 
     @app.post("/tokenize")
     def tokenize(body: dict):
-        return {
-            "tokens": [
-                engine.token_id(token) for token in engine.tokenize(content(body))
-            ]
-        }
+        tokens = [engine.token_id(token) for token in engine.tokenize(content(body))]
+        # Same fields as vLLM's /tokenize.
+        return {"count": len(tokens), "max_model_len": max_model_len, "tokens": tokens}
 
     @app.post("/v1/chat/completions")
     def chat(body: dict):
@@ -253,6 +251,7 @@ if __name__ == "__main__":
     ap.add_argument("--zmq", default="tcp://127.0.0.1:5557")
     ap.add_argument("--capacity-blocks", type=int, default=1024)
     ap.add_argument("--ms-per-token", type=float, default=0.5)
+    ap.add_argument("--max-model-len", type=int, default=12288)
     a = ap.parse_args()
     eng = Engine(a.capacity_blocks, a.ms_per_token, a.zmq)
-    uvicorn.run(build_app(eng), port=a.port)
+    uvicorn.run(build_app(eng, a.max_model_len), port=a.port)

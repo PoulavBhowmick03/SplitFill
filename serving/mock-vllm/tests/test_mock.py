@@ -94,3 +94,12 @@ def test_block_aligned_prompt_recomputes_last_block():
     assert call(c, "a", doc32) == 16  # real vLLM: (32-1)//16 blocks
     doc33 = doc32 + " tail"
     assert call(c, "a", doc33) == 32
+
+
+def test_tokenize_reports_count_and_context_length_like_vllm():
+    c = TestClient(build_app(Engine(), max_model_len=64))
+    body = c.post(
+        "/tokenize", json={"messages": [{"role": "system", "content": "a b c"}]}
+    ).json()
+    assert body["count"] == 3 == len(body["tokens"])
+    assert body["max_model_len"] == 64
